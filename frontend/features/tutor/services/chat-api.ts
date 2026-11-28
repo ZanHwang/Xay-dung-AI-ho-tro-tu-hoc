@@ -1,4 +1,5 @@
 import { httpClient } from "@/services/http-client";
+import { serverDate, serverIso } from "@/lib/server-time";
 import type {
   ApiConversation,
   ApiMessage,
@@ -21,8 +22,10 @@ function mapConversation(api: ApiConversation): Conversation {
     id: api.id,
     subjectId: api.subject_id,
     title: api.title,
-    createdAt: api.created_at,
-    updatedAt: api.updated_at,
+    // With their zone: the saved history only accepts zoned times, and these
+    // are compared with times made in the browser when sorting.
+    createdAt: serverIso(api.created_at),
+    updatedAt: serverIso(api.updated_at),
     lastMessage: api.last_message,
     // The list endpoint carries the real message count; the bodies are
     // fetched lazily when a conversation is opened (useConversations.loadMessages).
@@ -73,7 +76,7 @@ function mapMessage(api: ApiMessage): ChatMessage {
     id: api.id,
     role: api.role,
     content: api.content,
-    timestamp: new Date(api.created_at).toLocaleTimeString("vi-VN", {
+    timestamp: serverDate(api.created_at).toLocaleTimeString("vi-VN", {
       hour: "2-digit",
       minute: "2-digit",
     }),

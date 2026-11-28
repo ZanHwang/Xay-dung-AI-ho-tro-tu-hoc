@@ -1,3 +1,5 @@
+import { serverTime } from "@/lib/server-time";
+
 // =============================================================================
 // Subject Accent (UI color theme)
 // =============================================================================
@@ -182,20 +184,13 @@ export function colorToAccent(color: string): SubjectAccent {
   return "emerald";
 }
 
-/** Milliseconds of a backend timestamp; Postgres sends UTC without a "Z". */
-function timeOf(value: string | null | undefined): number {
-  if (!value) return 0;
-  const time = Date.parse(/[zZ]|[+-]\d\d:\d\d$/.test(value) ? value : `${value}Z`);
-  return Number.isNaN(time) ? 0 : time;
-}
-
 /**
  * Subjects in the order Hôm nay and Môn học show them: the one used most
  * recently first. Creating a subject counts as using it, so a new subject
  * comes first and subjects never used follow their creation date.
  */
 export function byRecentUse(subjects: Subject[]): Subject[] {
-  const key = (subject: Subject) => Math.max(timeOf(subject.lastActivityAt), timeOf(subject.created_at));
+  const key = (subject: Subject) => Math.max(serverTime(subject.lastActivityAt), serverTime(subject.created_at));
   return [...subjects].sort((a, b) => key(b) - key(a));
 }
 

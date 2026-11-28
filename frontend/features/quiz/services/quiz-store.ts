@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { serverIso } from "@/lib/server-time";
 import type { Quiz, QuizAttempt, QuizDraft, QuizResultResponse } from "../types";
 
 export const QUIZ_STORAGE_KEY = "jarvis.quizzes.v1";
@@ -138,7 +139,7 @@ export function createQuizStore(storage: () => StorageAccess, userId?: string) {
       if (!state.ready) return;
       // Postgres timestamps have no "Z"/offset suffix; Zod's .datetime()
       // requires one.
-      const toIsoZ = (value: string) => (/[zZ]|[+-]\d\d:\d\d$/.test(value) ? value : `${value}Z`);
+      const toIsoZ = serverIso;
 
       const knownBackendIds = new Set(state.quizzes.map((quiz) => quiz.backendId).filter(Boolean));
       const newQuizzes: Quiz[] = [];

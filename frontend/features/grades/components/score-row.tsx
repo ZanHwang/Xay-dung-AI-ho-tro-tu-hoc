@@ -1,11 +1,10 @@
 import type { ResultRow } from "@/features/dashboard/services/dashboard-store";
 import type { Subject } from "@/features/subjects/types";
+import { serverDate } from "@/lib/server-time";
 
-/** "dd/mm" of a backend timestamp (UTC without a "Z"), in local time. */
+/** "dd/mm" of a backend timestamp (or a Date), in local time. */
 export function dayMonth(value: string | Date) {
-  const date = typeof value === "string"
-    ? new Date(/[zZ]|[+-]\d\d:\d\d$/.test(value) ? value : `${value}Z`)
-    : value;
+  const date = typeof value === "string" ? serverDate(value) : value;
   return `${String(date.getDate()).padStart(2, "0")}/${String(date.getMonth() + 1).padStart(2, "0")}`;
 }
 

@@ -5,6 +5,7 @@ import { Download, Ellipsis, FileText, FileUp, Loader2, RefreshCw, Trash2, X } f
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { serverTime } from "@/lib/server-time";
 import { DocumentPicker } from "./document-picker";
 import { DocumentViewer } from "./document-viewer";
 // Loaded lazily so pdf.js (pdfjs-dist) - which must only run in the browser -
@@ -26,19 +27,17 @@ import {
 
 const ALLOWED_DISPLAY = ["PDF"];
 
-// A document stuck this long in a non-"ready"/"failed" status is very
-// unlikely to still be legitimately working - process_document runs as a
-// bare `asyncio.create_task` with no persistence, so a server restart
-// mid-pipeline silently kills it with no error ever recorded. Below this,
-// assume it may still be genuinely processing and hide the retry button
-// (clicking it while the original task is actually still alive would start
-// a second, racing run of the same pipeline).
-const STUCK_THRESHOLD_MS = 3 * 60 * 1000;
+// While a document is processed the server refreshes its `updated_at` after
+// every page and figure (document_service.py, STUCK_AFTER - same 5 minutes).
+// Silent longer than this means the run died (e.g. a server restart): only
+// then offer "Xử lý lại". Before that it may still be running, and the server
+// would refuse a second run anyway.
+const STUCK_AFTER_MS = 5 * 60 * 1000;
 
 function isStuckOrFailed(document: ApiDocument): boolean {
   if (document.status === "failed") return true;
   if (document.status === "ready" || document.status === "uploading") return false;
-  return Date.now() - new Date(document.updated_at).getTime() > STUCK_THRESHOLD_MS;
+  return Date.now() - serverTime(document.updated_at) > STUCK_AFTER_MS;
 }
 
 type UploadItem = { file: File; progress: number; error?: string };

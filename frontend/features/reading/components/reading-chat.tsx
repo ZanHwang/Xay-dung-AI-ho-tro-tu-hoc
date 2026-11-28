@@ -17,6 +17,7 @@ import { Send, Trash2, Loader2 } from "lucide-react";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { ChatMessage } from "@/features/tutor/components/chat-message";
 import { Button } from "@/components/ui/button";
+import { serverDate } from "@/lib/server-time";
 import type { ChatMessage as ChatMessageModel } from "@/features/tutor/types";
 import type {
   ReadingAnnotation,
@@ -123,7 +124,7 @@ export function ReadingChat({
           figure_note: r.figure_note ?? undefined,
           kind: r.kind === "summary" ? "summary" : undefined,
           label: r.label ?? undefined,
-          timestamp: new Date(r.created_at).toLocaleTimeString("vi-VN", {
+          timestamp: serverDate(r.created_at).toLocaleTimeString("vi-VN", {
             hour: "2-digit",
             minute: "2-digit",
           }),

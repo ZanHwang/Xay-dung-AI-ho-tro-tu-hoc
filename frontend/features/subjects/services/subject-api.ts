@@ -1,4 +1,5 @@
 import { httpClient } from "@/services/http-client";
+import { serverDate } from "@/lib/server-time";
 import {
   type Subject,
   type SubjectStats,
@@ -40,7 +41,7 @@ function mapApiSubject(api: ApiSubject): Subject {
     progress: 0,
     lessons: 0,
     lastStudied: api.stats?.last_activity
-      ? new Date(api.stats.last_activity).toLocaleDateString("vi-VN")
+      ? serverDate(api.stats.last_activity).toLocaleDateString("vi-VN")
       : "Chưa học",
     lastActivityAt: api.stats?.last_activity ?? null,
     accent,

@@ -1,9 +1,10 @@
 import os
 import uuid
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, BinaryIO
 from uuid import UUID
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from app.models import Document, Subject, DocumentStatus
 from app.schemas.document import DocumentUpload, DocumentUpdate
 from fastapi import HTTPException, status, UploadFile
@@ -40,6 +41,23 @@ MAX_FILE_SIZE = 50 * 1024 * 1024  # 50MB
 # interleaving of status writes, and the Qdrant delete-then-reembed added
 # for crash recovery could even delete the still-running run's own output).
 _processing_document_ids: set[UUID] = set()
+
+# A document still being processed writes `updated_at` after every page and
+# figure (DocumentService._heartbeat), on whichever server runs it. One that is
+# not ready/failed and has been silent this long is taken as stuck: "Xử lý
+# lại" is allowed and startup recovery picks it up. Anything younger may still
+# be running on another server sharing the database, so it is left alone. The
+# frontend uses the same number (subject-documents.tsx, STUCK_AFTER_MS).
+STUCK_AFTER = timedelta(minutes=5)
+
+_FINISHED = (DocumentStatus.READY, DocumentStatus.FAILED)
+
+
+def _silent_too_long(updated_at: Optional[datetime], now: Optional[datetime] = None) -> bool:
+    """True when the last heartbeat is older than STUCK_AFTER (or unknown)."""
+    if updated_at is None:
+        return True
+    return (now or datetime.utcnow()) - updated_at > STUCK_AFTER
 
 
 async def read_document_bytes(document: Document) -> bytes:
@@ -260,6 +278,23 @@ class DocumentService:
         finally:
             _processing_document_ids.discard(document_id)
 
+    @staticmethod
+    def _heartbeat(document_id: UUID) -> None:
+        """Mark the document as still being worked on (see STUCK_AFTER).
+
+        Sets `updated_at` directly: writing the same status again would not
+        touch the row at all. Best-effort - a failed write must never stop the
+        pipeline. (Every status change in `_set_status` also moves it.)"""
+        from app.database import SessionLocal
+        try:
+            with SessionLocal() as s:
+                s.query(Document).filter(Document.id == document_id).update(
+                    {Document.updated_at: datetime.utcnow()}, synchronize_session=False,
+                )
+                s.commit()
+        except Exception:
+            pass
+
     def _set_status(
         self, document_id: UUID, user_id: UUID, status_value: DocumentStatus,
         *, error_message: Optional[str] = None, clear_error: bool = False,
@@ -324,6 +359,7 @@ class DocumentService:
                     ocr = await ocr_page(png)
                     if ocr:
                         text_parts.append(f"[Trang {page_no}]\n{ocr}")
+                    self._heartbeat(document_id)
         text = "\n\n".join(text_parts)
         chunks = chunk_text(text)
         figures: List[Optional[str]] = [None] * len(chunks)
@@ -339,6 +375,7 @@ class DocumentService:
             await storage.put(figure_key(user_id, document_id, filename), image, mime)
 
             caption = await caption_figure(image, mime)
+            self._heartbeat(document_id)
             if not caption:
                 caption = f"Hình trên trang {info['page']} (không mô tả được)."
             chunks.append(
@@ -430,7 +467,9 @@ class DocumentService:
         "stuck" in the UI just because it is legitimately slow (e.g. a big
         scanned PDF needing OCR), not actually orphaned; without this check,
         clicking "Xử lý lại" on one of those would start a second pipeline
-        run racing the real one instead of safely declining.
+        run racing the real one instead of safely declining. Also refuses an
+        unfinished document whose heartbeat is younger than STUCK_AFTER: it
+        may be running on another server sharing the database.
         """
         document = self.get_document_by_id(document_id, user_id)
         if not document:
@@ -438,7 +477,9 @@ class DocumentService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Document not found"
             )
-        if document_id in _processing_document_ids:
+        if document_id in _processing_document_ids or (
+            document.status not in _FINISHED and not _silent_too_long(document.updated_at)
+        ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Tài liệu này vẫn đang được xử lý — chưa thật sự kẹt, vui lòng đợi thêm.",
@@ -465,11 +506,12 @@ async def recover_stuck_documents() -> int:
     since the exception handler that would set it to FAILED never runs
     either.
 
-    Called once from a FastAPI startup event (see main.py). At that point
-    nothing in THIS (freshly-started) process could possibly still be
-    working on any document - whatever process was is gone - so every
-    document not already READY/FAILED is safe to reset and re-queue from
-    scratch, with zero user action (no more manually clicking "Xử lý lại").
+    Called once from a FastAPI startup event (see main.py), on EVERY server
+    sharing the database (the web server, a dev machine on --reload, a
+    teammate's machine). So only documents silent for STUCK_AFTER are reset
+    and re-queued: a younger one may still be processed by another server,
+    or was cut off moments ago by a dev reload - that one shows "Xử lý lại"
+    once it is old enough instead of being re-run on every restart.
     Returns how many documents were re-queued.
     """
     import asyncio
@@ -479,7 +521,10 @@ async def recover_stuck_documents() -> int:
         stuck_ids = [
             (row.id, row.user_id)
             for row in db.query(Document.id, Document.user_id)
-            .filter(Document.status.notin_([DocumentStatus.READY, DocumentStatus.FAILED]))
+            .filter(
+                Document.status.notin_(list(_FINISHED)),
+                or_(Document.updated_at.is_(None), Document.updated_at < datetime.utcnow() - STUCK_AFTER),
+            )
             .all()
         ]
         for document_id, _ in stuck_ids:
