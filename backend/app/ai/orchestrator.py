@@ -109,7 +109,7 @@ class AIOrchestrator:
         reference material for related questions, not the only source.
         """
         # Search documents
-        # score_threshold=0.5 only drops low-relevance padding from the same
+        # score_threshold only drops low-relevance padding from the same
         # top-8 - it can only return fewer chunks than before, never more, so
         # this does not add any extra retrieval cost or latency.
         search_results = await self.rag_pipeline.search_documents(
@@ -117,7 +117,7 @@ class AIOrchestrator:
             user_id=user_id,
             document_ids=document_ids,
             limit=8,
-            score_threshold=0.5,
+            score_threshold=settings.rag_score_threshold,
         )
 
         # Build context (empty when nothing relevant was retrieved)

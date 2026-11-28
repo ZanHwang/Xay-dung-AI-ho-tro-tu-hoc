@@ -32,6 +32,7 @@ from app.models import Subject, Quiz, QuizQuestion, QuizResult, Document, Docume
 from app.ai.llm import llm_manager
 from app.ai.rag import RAGPipeline
 from app.services.quiz_service import QuizService, backfill_document_topics_in_background
+from app.config import settings
 
 # A topic is "done" once the best score on a quiz scoped to it reaches this.
 COMPLETION_THRESHOLD = 0.70
@@ -300,11 +301,10 @@ class PathService:
         # of its own, so a fixed limit either pads with barely-related chunks
         # (a narrow topic) or hides genuinely relevant ones (a broad topic).
         # score_threshold is the real cutoff; `limit=30` is just a sanity cap.
-        # 0.5 is a starting point from one real sample (see commit message /
-        # PROJECT-OVERVIEW.md) - may need retuning once used across more
-        # documents and topics.
+        # The cutoff is settings.rag_score_threshold (shared with chat and the
+        # reading view; depends on the embedding model).
         results = await rag.search_documents(
-            query=topic, user_id=user_id, document_ids=[document.id], limit=30, score_threshold=0.5,
+            query=topic, user_id=user_id, document_ids=[document.id], limit=30, score_threshold=settings.rag_score_threshold,
         )
         context = rag.build_context(topic, results)
         for r in results:

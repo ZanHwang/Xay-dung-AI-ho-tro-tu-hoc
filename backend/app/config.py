@@ -42,11 +42,15 @@ class Settings(BaseSettings):
     # context on each call. Tune via ASK_MEMORY_MESSAGES in .env.
     ask_memory_messages: int = 30
 
-    # Embedding (Google Gemini API - see app/ai/embedding.py). The dimension
-    # must match the existing Qdrant collection's vectors.
-    gemini_embedding_api_key: str = ""
-    embedding_model: str = "gemini-embedding-001"
+    # Embedding (OpenAI, same OPENAI_API_KEY - see app/ai/embedding.py). The
+    # dimension must match the Qdrant collection's vectors.
+    openai_embedding_model: str = "text-embedding-3-small"
     embedding_dimension: int = 768
+
+    # Retrieval: chunks scoring below this cosine similarity are dropped as
+    # unrelated (chat with documents, reading view, "Học" lessons). Depends on
+    # the embedding model - retune it after changing models.
+    rag_score_threshold: float = 0.5
 
     class Config:
         env_file = ".env"

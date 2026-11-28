@@ -37,10 +37,6 @@ services:
         sync: false
       - key: ASK_MEMORY_MESSAGES
         sync: false
-      - key: GEMINI_EMBEDDING_API_KEY
-        sync: false
-      - key: EMBEDDING_MODEL
-        sync: false
       - key: EMBEDDING_DIMENSION
         sync: false
       - key: R2_ACCOUNT_ID
