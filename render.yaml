@@ -31,6 +31,9 @@ services:
         sync: false
       - key: OPENAI_MODEL
         sync: false
+      # OCR / figure-caption calls one document runs at once (default 4).
+      - key: VISION_CONCURRENCY
+        value: "4"
       - key: ALGORITHM
         sync: false
       - key: ACCESS_TOKEN_EXPIRE_MINUTES

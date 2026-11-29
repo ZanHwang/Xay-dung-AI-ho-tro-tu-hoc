@@ -83,9 +83,14 @@ class R2Storage:
 class Storage:
     """Async facade (R2 calls are blocking) + a small cache of recently read
     files, so e.g. the "Học" screen rendering N page images of one PDF fetches
-    that PDF from R2 once, not N times."""
+    that PDF from R2 once, not N times.
 
-    CACHE_MAX_BYTES = 120 * 1024 * 1024
+    The server has 512 MB in all (Render free): the cache holds at most
+    CACHE_MAX_BYTES, and a file over CACHE_MAX_ITEM_BYTES is always read from
+    storage again instead of being kept."""
+
+    CACHE_MAX_BYTES = 50 * 1024 * 1024
+    CACHE_MAX_ITEM_BYTES = 20 * 1024 * 1024
 
     def __init__(self):
         self._backend = None
@@ -124,7 +129,7 @@ class Storage:
             self._forget(key)
 
     def _remember(self, key: str, data: bytes) -> None:
-        if len(data) > self.CACHE_MAX_BYTES // 2:
+        if len(data) > self.CACHE_MAX_ITEM_BYTES:
             return
         self._cache[key] = data
         self._cache_bytes += len(data)
@@ -148,6 +153,11 @@ def document_prefix(user_id, document_id) -> str:
 
 def figure_key(user_id, document_id, filename: str) -> str:
     return f"documents/{user_id}/{document_id}/figures/{os.path.basename(filename)}"
+
+
+def run_cache_key(user_id, document_id) -> str:
+    """Stored AI results of a document's processing runs (document_service.RunCache)."""
+    return f"documents/{user_id}/{document_id}/cache.json"
 
 
 def chat_attachment_key(user_id, attachment_id) -> str:

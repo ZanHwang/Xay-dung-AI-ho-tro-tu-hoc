@@ -393,6 +393,11 @@ class TestDocumentStorage:
         asyncio.run(isolated_storage.put(figure_key(doc["user_id"], doc["id"], "000.png"), b"\x89PNG", "image/png"))
         figure = client.get(f"/api/documents/{doc['id']}/figures/000.png", headers=headers)
         assert figure.status_code == 200 and figure.content == b"\x89PNG"
+        assert page.headers["cache-control"] == "private, max-age=86400"
+        assert "cache-control" not in figure.headers
+        # a scanned page's virtual figure is that page, rendered from the PDF
+        scanned = client.get(f"/api/documents/{doc['id']}/figures/page-002.png", headers=headers)
+        assert scanned.status_code == 200 and scanned.content.startswith(b"\x89PNG")
 
         other = _login(client, "other@example.com")
         assert client.get(f"/api/documents/{doc['id']}/download", headers=other).status_code == 404

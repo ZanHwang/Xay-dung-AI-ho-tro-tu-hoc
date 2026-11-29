@@ -7,6 +7,7 @@ import pytest
 
 from app.ai import embedding as embedding_module
 from app.ai.embedding import EmbeddingProvider
+from app.ai.errors import AIAccountError
 from app.config import settings
 
 # conftest swaps `embed` for a blocker in every test; keep the real one here.
@@ -78,9 +79,17 @@ def test_rate_limit_is_retried_after_the_wait_it_asks_for(server):
 
 
 def test_a_rejected_request_fails_at_once_with_the_reason(server):
+    server["replies"] = [(400, {"error": {"message": "Invalid input"}}, None)]
+
+    with pytest.raises(httpx.HTTPStatusError, match="OpenAI embeddings trả 400 Invalid input$"):
+        asyncio.run(EmbeddingProvider().embed(["một"]))
+    assert len(server["requests"]) == 1
+
+
+def test_a_bad_key_fails_at_once_in_plain_words(server):
     server["replies"] = [(401, {"error": {"message": "Incorrect API key provided"}}, None)]
 
-    with pytest.raises(httpx.HTTPStatusError, match="OpenAI embeddings trả 401 Incorrect API key provided$"):
+    with pytest.raises(AIAccountError, match="không hợp lệ"):
         asyncio.run(EmbeddingProvider().embed(["một"]))
     assert len(server["requests"]) == 1
 

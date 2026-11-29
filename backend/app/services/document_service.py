@@ -1,24 +1,29 @@
+import asyncio
+import json
+import logging
 import os
+import re
 import uuid
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, BinaryIO
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID
 from sqlalchemy.orm import Session
-from sqlalchemy import func, or_
+from sqlalchemy import or_
+from starlette.concurrency import run_in_threadpool
+from app.config import settings
 from app.models import Document, Subject, DocumentStatus
-from app.schemas.document import DocumentUpload, DocumentUpdate
+from app.schemas.document import DocumentUpdate
 from fastapi import HTTPException, status, UploadFile
-from app.services.storage import storage, document_key, document_prefix, figure_key
-from app.ai.document_processor import (
-    extract_text,
-    chunk_text,
-    figure_info,
-    figure_bytes,
-    page_texts,
-    render_page_png,
-)
+from app.services.storage import storage, document_key, document_prefix, figure_key, run_cache_key
+from app.ai.document_processor import PdfFile, chunk_text
+from app.ai.errors import AIAccountError
+from app.ai.figures import scanned_page_figure
 from app.ai.qdrant_store import qdrant_store
-from app.ai.vision import caption_figure, ocr_page, inspect_figure
+from app.ai.vision import (
+    CAPTION_PROMPT_VERSION, FIGURE_LINE, OCR_PROMPT_VERSION, caption_figure, ocr_page,
+)
+
+log = logging.getLogger(__name__)
 
 # Supported file types
 # PDF only: page numbers, OCR, figures and page images (Lộ trình "Học") all
@@ -63,6 +68,143 @@ def _silent_too_long(updated_at: Optional[datetime], now: Optional[datetime] = N
 async def read_document_bytes(document: Document) -> bytes:
     """The document's original PDF from shared storage (StorageError if missing)."""
     return await storage.get(document.file_path)
+
+
+class _DocumentGone(Exception):
+    """The document was deleted while it was being processed."""
+
+
+class _UserFacingError(Exception):
+    """A processing failure whose message is written for the user."""
+
+
+def _user_message(exc: Exception) -> str:
+    """What the user reads when processing fails (details go to the log)."""
+    if isinstance(exc, _UserFacingError):
+        return str(exc)
+    return "Không xử lý được tài liệu do lỗi máy chủ hoặc dịch vụ AI. Bấm Xử lý lại để thử lần nữa."
+
+
+async def _all(coros) -> list:
+    """Run coroutines concurrently, results in order. When one fails, the
+    others are cancelled (no more AI calls for a run that is over) and that
+    error is raised."""
+    tasks = [asyncio.ensure_future(c) for c in coros]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+
+_PAGE_LABEL = re.compile(r"\[Trang (\d+)\]")
+
+
+def _scanned_figure(chunk: str, figure_pages: set) -> Optional[str]:
+    """The virtual figure ("page-NNN.png") of a chunk whose "[Hình: …]" line
+    comes from a scanned page in `figure_pages`, else None."""
+    at = chunk.find(FIGURE_LINE)
+    if at < 0:
+        return None
+    labels = _PAGE_LABEL.findall(chunk[:at])
+    if not labels:
+        return None
+    page_no = int(labels[-1])
+    return scanned_page_figure(page_no) if page_no in figure_pages else None
+
+
+class PdfResult:
+    """What one PDF run produced, and how much of it the AI failed to read."""
+
+    def __init__(self) -> None:
+        self.chunks: List[str] = []
+        self.figures: List[Optional[str]] = []  # parallel to chunks
+        self.ocr_total = 0
+        self.ocr_failed = 0
+        self.figure_total = 0
+        self.figure_failed = 0
+
+    def too_many_failed(self) -> bool:
+        """More than half of the scanned pages could not be read."""
+        return self.ocr_total > 0 and self.ocr_failed * 2 > self.ocr_total
+
+    def problem(self) -> Optional[str]:
+        """The notice shown on the document when something could not be read."""
+        parts = []
+        if self.ocr_failed:
+            parts.append(f"{self.ocr_failed}/{self.ocr_total} trang scan")
+        if self.figure_failed:
+            parts.append(f"{self.figure_failed}/{self.figure_total} hình")
+        if not parts:
+            return None
+        return f"Không đọc được {' và '.join(parts)}. Bấm Xử lý lại để thử phần còn thiếu."
+
+
+class RunCache:
+    """Per-document results of the AI calls, kept next to the PDF in storage
+    (`documents/{user}/{document}/cache.json`, removed with the document).
+
+    OCR text per page and captions per picture (content hash). A rerun reads
+    them instead of paying for the same calls again. Each part carries the
+    version of the prompt that produced it: bump OCR_PROMPT_VERSION /
+    CAPTION_PROMPT_VERSION (vision.py) and older results are read again.
+    Saved every SAVE_EVERY new results and at the end of the run.
+    """
+
+    SAVE_EVERY = 5
+
+    def __init__(self, user_id: UUID, document_id: UUID, data: Optional[dict] = None) -> None:
+        self.key = run_cache_key(user_id, document_id)
+        data = data or {}
+        self._ocr: Dict[str, str] = data.get("ocr", {}) if data.get("ocr_version") == OCR_PROMPT_VERSION else {}
+        self._captions: Dict[str, str] = (
+            data.get("captions", {}) if data.get("caption_version") == CAPTION_PROMPT_VERSION else {}
+        )
+        self._unsaved = 0
+
+    @classmethod
+    async def load(cls, user_id: UUID, document_id: UUID) -> "RunCache":
+        raw = await storage.try_get(run_cache_key(user_id, document_id))
+        try:
+            data = json.loads(raw) if raw else None
+        except ValueError:
+            data = None
+        return cls(user_id, document_id, data if isinstance(data, dict) else None)
+
+    def ocr(self, page_no: int) -> Optional[str]:
+        return self._ocr.get(str(page_no))
+
+    def caption(self, digest: str) -> Optional[str]:
+        return self._captions.get(digest)
+
+    async def set_ocr(self, page_no: int, text: str) -> None:
+        self._ocr[str(page_no)] = text
+        await self._changed()
+
+    async def set_caption(self, digest: str, caption: str) -> None:
+        self._captions[digest] = caption
+        await self._changed()
+
+    async def _changed(self) -> None:
+        self._unsaved += 1
+        if self._unsaved >= self.SAVE_EVERY:
+            await self.save()
+
+    async def save(self) -> None:
+        """Best-effort: a failed save only means a rerun pays again."""
+        if not self._unsaved:
+            return
+        self._unsaved = 0
+        body = json.dumps({
+            "ocr_version": OCR_PROMPT_VERSION, "ocr": self._ocr,
+            "caption_version": CAPTION_PROMPT_VERSION, "captions": self._captions,
+        }, ensure_ascii=False).encode("utf-8")
+        try:
+            await storage.put(self.key, body, "application/json")
+        except Exception:
+            log.exception("Could not save the run cache %s", self.key)
 
 
 class DocumentService:
@@ -112,15 +254,21 @@ class DocumentService:
         # Validate file
         ext = self._validate_file(file)
 
-        # Read file content
-        content = await file.read()
+        # Refuse an oversized file BEFORE reading it into memory (the server
+        # has 512 MB): by its known size, and in any case read at most one
+        # byte past the limit.
+        if file.size is not None and file.size > MAX_FILE_SIZE:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"File quá lớn. Tối đa {MAX_FILE_SIZE // (1024*1024)}MB."
+            )
+        content = await file.read(MAX_FILE_SIZE + 1)
         file_size = len(content)
 
-        # Check file size
         if file_size > MAX_FILE_SIZE:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"File too large. Maximum size: {MAX_FILE_SIZE // (1024*1024)}MB"
+                detail=f"File quá lớn. Tối đa {MAX_FILE_SIZE // (1024*1024)}MB."
             )
         existing = (
             self.db.query(Document)
@@ -181,32 +329,29 @@ class DocumentService:
     async def process_document(self, document_id: UUID, user_id: UUID) -> None:
         """Run the RAG pipeline for a document, on a background task.
 
-        Intended to be scheduled with `asyncio.create_task` so the upload /
-        reprocess endpoints return immediately. Every DB touchpoint goes
-        through `_set_status`, which opens and closes its own short-lived
-        session - no session is held open across the slow steps in between
-        (OCR / figure captioning / embedding, all external AI calls that can
-        run long). Holding one session open for the whole pipeline used to
-        let Neon close the idle connection mid-wait, surfacing as
-        "server closed the connection unexpectedly" on the next commit;
-        `pool_pre_ping` can't catch that because it only revalidates a
-        connection when checked out fresh from the pool, which a session
-        held open the entire time never does.
+        Intended to be scheduled with `spawn` (app/utils/background.py) so the
+        upload / reprocess endpoints return immediately. Every DB touchpoint
+        goes through its own short-lived session (`_set_status`, `_heartbeat`)
+        - no session is held open across the slow steps in between (OCR /
+        figure captioning / embedding, all external AI calls that can run
+        long). Holding one session open for the whole pipeline used to let
+        Neon close the idle connection mid-wait, surfacing as "server closed
+        the connection unexpectedly" on the next commit.
         Pipeline errors are recorded on the document (status=failed) and never
         re-raised - a failed background task should not crash the worker.
 
-        For PDFs the pipeline is:
+        For PDFs the pipeline is (see _process_pdf):
           1. text layer per page (PyMuPDF),
           2. OCR scan-only pages with the vision model,
-          3. detect embedded figures, save them and caption them,
+          3. detect embedded figures (each picture once), save and caption them,
           4. chunk + embed text chunks and figure-caption chunks into Qdrant.
+        A document deleted while this runs stops it at the next page, and
+        whatever it stored meanwhile is removed (_DocumentGone).
         """
         if document_id in _processing_document_ids:
             # Another task for this exact document is already live in this
-            # process (should not normally happen - reprocess_document
-            # refuses to even schedule this while that's true - but this is
-            # the one place that can actually know for sure, so it's kept as
-            # a hard backstop regardless of caller).
+            # process (reprocess_document refuses to even schedule this while
+            # that's true - this is a hard backstop regardless of caller).
             return
 
         info = self._set_status(document_id, user_id, DocumentStatus.EXTRACTING)
@@ -215,85 +360,104 @@ class DocumentService:
 
         _processing_document_ids.add(document_id)
         try:
-            chunks: List[str] = []
-            figures: List[Optional[str]] = []  # parallel to chunks
-
             data = await storage.get(info["file_path"])
-            chunks, figures = await self._process_pdf(document_id, user_id, data)
+            result = await self._process_pdf(document_id, user_id, data)
 
-            if not chunks:
-                text = extract_text(data)
-                chunks = chunk_text(text)
-                figures = [None] * len(chunks)
+            if result.too_many_failed():
+                # Most scanned pages could not be read: not usable. What was
+                # read is kept in the run cache, so "Xử lý lại" only redoes
+                # the rest.
+                await qdrant_store.delete_document(document_id, info["user_id"])
+                self._set_status(document_id, user_id, DocumentStatus.FAILED, error_message=result.problem())
+                return
 
-            if not chunks:
+            if not result.chunks:
                 self._set_status(
                     document_id, user_id, DocumentStatus.READY,
                     error_message="Không trích xuất được nội dung (tài liệu có thể chỉ là ảnh).",
                 )
                 return
 
-            self._set_status(document_id, user_id, DocumentStatus.EMBEDDING)
-            # This pipeline always re-runs in full on every call, regardless
-            # of WHY (first run, manual "Xử lý lại", or auto-recovery after a
-            # crash) - and store_chunks() always inserts with fresh random
-            # point ids rather than overwriting existing ones. A previous
-            # attempt that reached this point (even if it never got to set
-            # READY, e.g. the process died right after) would otherwise leave
-            # its old chunks in Qdrant forever, duplicated alongside the new
-            # ones. Clearing first makes re-embedding idempotent; a document
-            # with nothing stored yet is a harmless no-op delete.
+            if self._set_status(document_id, user_id, DocumentStatus.EMBEDDING) is None:
+                raise _DocumentGone()
+            # Re-embedding always starts from a clean slate: store_chunks()
+            # inserts with fresh point ids, so an earlier attempt's chunks
+            # (a crash right after storing, a "Xử lý lại") would otherwise
+            # stay in Qdrant duplicated alongside the new ones.
             await qdrant_store.delete_document(document_id, info["user_id"])
             await qdrant_store.store_chunks(
                 document_id=document_id,
                 user_id=info["user_id"],
                 document_name=info["filename"],
-                chunks=chunks,
-                figures=figures,
+                chunks=result.chunks,
+                figures=result.figures,
             )
-            self._set_status(document_id, user_id, DocumentStatus.READY, clear_error=True)
+            # Deleted while the vectors were being stored? Then they are
+            # orphans the chat could still cite: remove them.
+            if self._set_status(document_id, user_id, DocumentStatus.READY, error_message=result.problem(), clear_error=not result.problem()) is None:
+                raise _DocumentGone()
 
             # Best-effort: detect THIS document's own topics (used by the
-            # "Tạo Quiz" chips and Lộ trình, both grouped/gated per document
-            # now - see QuizService.ensure_document_topics). Never lets a
-            # failure here mark the document as failed.
+            # "Tạo Quiz" chips and Lộ trình). Never marks the document failed;
+            # backfill_document_topics_in_background swallows its errors and
+            # keeps other callers from starting a second run meanwhile.
             if info["subject_id"]:
-                try:
-                    from app.database import SessionLocal
-                    from app.services.quiz_service import QuizService
-                    with SessionLocal() as s:
-                        doc = s.query(Document).filter(Document.id == document_id).first()
-                        if doc:
-                            await QuizService(s).ensure_document_topics(info["user_id"], doc)
-                except Exception:
-                    pass
+                from app.services.quiz_service import backfill_document_topics_in_background
+                await backfill_document_topics_in_background(document_id, info["user_id"])
+        except _DocumentGone:
+            await self._remove_leftovers(document_id, info["user_id"])
+        except AIAccountError as exc:
+            self._fail(document_id, user_id, str(exc))
         except Exception as exc:
-            try:
-                self._set_status(
-                    document_id, user_id, DocumentStatus.FAILED,
-                    error_message=f"Không xử lý được tài liệu ({type(exc).__name__}): {exc}",
-                )
-            except Exception:
-                pass
+            log.exception("Processing document %s failed", document_id)
+            self._fail(document_id, user_id, _user_message(exc))
         finally:
             _processing_document_ids.discard(document_id)
 
+    def _fail(self, document_id: UUID, user_id: UUID, message: str) -> None:
+        try:
+            self._set_status(document_id, user_id, DocumentStatus.FAILED, error_message=message)
+        except Exception:
+            log.exception("Could not mark document %s failed", document_id)
+
     @staticmethod
-    def _heartbeat(document_id: UUID) -> None:
+    async def _remove_leftovers(document_id: UUID, user_id: UUID) -> None:
+        """The document was deleted mid-run: drop what this run stored after
+        the delete already cleaned up (vectors, figures, the run cache)."""
+        try:
+            await qdrant_store.delete_document(document_id, user_id)
+        except Exception:
+            log.exception("Could not remove vectors of deleted document %s", document_id)
+        try:
+            await storage.delete_prefix(document_prefix(user_id, document_id))
+        except Exception:
+            log.exception("Could not remove files of deleted document %s", document_id)
+
+    @staticmethod
+    def _heartbeat(document_id: UUID) -> bool:
         """Mark the document as still being worked on (see STUCK_AFTER).
+        Returns False once the document no longer exists (deleted).
 
         Sets `updated_at` directly: writing the same status again would not
         touch the row at all. Best-effort - a failed write must never stop the
-        pipeline. (Every status change in `_set_status` also moves it.)"""
+        pipeline, so it then answers True. (Every status change in
+        `_set_status` also moves it.)"""
         from app.database import SessionLocal
         try:
             with SessionLocal() as s:
-                s.query(Document).filter(Document.id == document_id).update(
+                updated = s.query(Document).filter(Document.id == document_id).update(
                     {Document.updated_at: datetime.utcnow()}, synchronize_session=False,
                 )
                 s.commit()
+                return updated > 0
         except Exception:
-            pass
+            return True
+
+    async def _still_there(self, document_id: UUID) -> None:
+        """Heartbeat from a worker thread (a DB round trip must not hold up the
+        event loop); raises _DocumentGone when the document was deleted."""
+        if not await run_in_threadpool(self._heartbeat, document_id):
+            raise _DocumentGone()
 
     def _set_status(
         self, document_id: UUID, user_id: UUID, status_value: DocumentStatus,
@@ -334,59 +498,111 @@ class DocumentService:
     # PDF pipeline: OCR of scan-only pages + caption of embedded figures
     # ------------------------------------------------------------------
 
-    async def _process_pdf(self, document_id: UUID, user_id: UUID, data: bytes) -> tuple[List[str], List[Optional[str]]]:
-        """Return (chunks, figure_filenames) for one PDF.
+    async def _process_pdf(self, document_id: UUID, user_id: UUID, data: bytes) -> "PdfResult":
+        """Chunks (and their figure filenames) for one PDF.
 
-        Text pages become ordinary chunks; OCR'd pages become chunks marked
-        with their page; each embedded figure becomes a "Mô tả hình" chunk
-        that carries the filename of the stored image (see storage.figure_key)
-        so the UI can display it and the vision model can inspect it at query
-        time.
+        Text pages become ordinary chunks; scanned pages are OCR'd (their
+        figures described inline as "[Hình: …]" lines - a chunk with one
+        carries the virtual figure "page-NNN.png", rendered from the PDF on
+        request, see app/ai/figures.load_figure); each embedded figure on the
+        other pages - each picture once - becomes a "Mô tả hình" chunk that
+        carries the filename of its stored image (storage.figure_key).
+
+        The PDF is opened once; PyMuPDF work runs in worker threads so the
+        server keeps answering other people meanwhile. Up to
+        settings.vision_concurrency AI calls run at once. Every result is kept
+        in the run cache (RunCache), so a rerun - "Xử lý lại", or recovery
+        after a restart - only calls the AI for what is still missing.
         """
-        pages = page_texts(data)
+        try:
+            pdf = await run_in_threadpool(PdfFile, data)
+        except ValueError:
+            raise _UserFacingError("File PDF bị hỏng hoặc không đọc được.")
+        cache = await RunCache.load(user_id, document_id)
+        try:
+            return await self._read_pdf(document_id, user_id, pdf, cache)
+        finally:
+            # Also when the run stops early (quota gone, a crash): what was
+            # read so far is kept for the next run. (A deleted document's
+            # folder is removed again afterwards, cache included.)
+            await cache.save()
+            await run_in_threadpool(pdf.close)
+
+    async def _read_pdf(self, document_id: UUID, user_id: UUID, pdf: PdfFile, cache: "RunCache") -> "PdfResult":
+        pages = await run_in_threadpool(pdf.pages)
+        limit = asyncio.Semaphore(max(1, settings.vision_concurrency))
+        result = PdfResult()
+
+        # 1. OCR of scan-only pages (no text layer at all).
+        scanned = [page_no for page_no, text, needs_ocr in pages if not text and needs_ocr]
+        if scanned:
+            if self._set_status(document_id, user_id, DocumentStatus.OCR_PROCESSING) is None:
+                raise _DocumentGone()
+
+        async def read_page(page_no: int) -> Optional[str]:
+            known = cache.ocr(page_no)
+            if known is not None:
+                return known
+            # The slot is held through the heartbeat: once the document is
+            # deleted, at most `limit` calls were already on their way.
+            async with limit:
+                png = await run_in_threadpool(pdf.render, page_no)
+                text = await ocr_page(png) if png else None
+                # Kept before anything else can stop this run: it is paid for.
+                if text is not None:
+                    await cache.set_ocr(page_no, text)
+                await self._still_there(document_id)
+            return text
+
+        ocr_texts = dict(zip(scanned, await _all(read_page(p) for p in scanned)))
+        result.ocr_total = len(scanned)
+        result.ocr_failed = sum(1 for text in ocr_texts.values() if text is None)
 
         text_parts: List[str] = []
-        in_ocr = False
-        for page_no, text, needs_ocr in pages:
+        figure_pages = set()
+        for page_no, text, _ in pages:
             if text:
                 text_parts.append(f"[Trang {page_no}]\n{text}")
-            elif needs_ocr:
-                png = render_page_png(data, page_no)
-                if png:
-                    if not in_ocr:
-                        self._set_status(document_id, user_id, DocumentStatus.OCR_PROCESSING)
-                        in_ocr = True
-                    ocr = await ocr_page(png)
-                    if ocr:
-                        text_parts.append(f"[Trang {page_no}]\n{ocr}")
-                    self._heartbeat(document_id)
-        text = "\n\n".join(text_parts)
-        chunks = chunk_text(text)
-        figures: List[Optional[str]] = [None] * len(chunks)
+            elif ocr_texts.get(page_no):
+                text_parts.append(f"[Trang {page_no}]\n{ocr_texts[page_no]}")
+                if FIGURE_LINE in ocr_texts[page_no]:
+                    figure_pages.add(page_no)
+        result.chunks = await run_in_threadpool(chunk_text, "\n\n".join(text_parts))
+        result.figures = [_scanned_figure(chunk, figure_pages) for chunk in result.chunks]
 
-        # Figures: caption at index time, keep the image for query-time
-        # inspection. The caption chunk is what makes a figure findable.
-        for index, info in enumerate(figure_info(data)):
-            image, mime = figure_bytes(data, info)
-            if not image:
+        # 2. Embedded figures on the other pages, each picture once.
+        found = await run_in_threadpool(pdf.figures, set(scanned))
+
+        async def describe(index: int, info: Dict[str, Any]) -> Optional[Tuple[str, str, bool]]:
+            async with limit:
+                image = await run_in_threadpool(pdf.figure_png, info)
+                if not image:
+                    return None
+                filename = f"{index:03d}.png"
+                await storage.put(figure_key(user_id, document_id, filename), image, "image/png")
+                caption = cache.caption(info["digest"])
+                fresh = caption is None
+                if fresh:
+                    caption = await caption_figure(image, "image/png")
+                    if caption is not None:
+                        await cache.set_caption(info["digest"], caption)
+                    await self._still_there(document_id)
+            ok = caption is not None
+            text = caption if ok else f"Hình trên trang {info['page']} (không mô tả được)."
+            return f"[Trang {info['page']}]\n[Mô tả hình {index + 1}]\n{text}", filename, ok
+
+        described = await _all(describe(i, info) for i, info in enumerate(found))
+        for item in described:
+            if item is None:
                 continue
-            ext = "jpg" if mime == "image/jpeg" else "png"
-            filename = f"{index:03d}.{ext}"
-            await storage.put(figure_key(user_id, document_id, filename), image, mime)
-
-            caption = await caption_figure(image, mime)
-            self._heartbeat(document_id)
-            if not caption:
-                caption = f"Hình trên trang {info['page']} (không mô tả được)."
-            chunks.append(
-                f"[Trang {info['page']}]\n[Mô tả hình {index + 1}]\n{caption}"
-            )
+            chunk, filename, ok = item
+            result.chunks.append(chunk)
             # Store only the filename: the figures endpoint resolves it under
-            # the document's own figure key prefix, and the UI builds the
-            # citation URL from document_id + this name.
-            figures.append(filename)
-
-        return chunks, figures
+            # the document's own figure key prefix.
+            result.figures.append(filename)
+            result.figure_total += 1
+            result.figure_failed += 0 if ok else 1
+        return result
 
     def update_document(
         self, document_id: UUID, user_id: UUID, data: DocumentUpdate
@@ -498,7 +714,7 @@ class DocumentService:
 async def recover_stuck_documents() -> int:
     """Startup recovery for documents orphaned by a server restart.
 
-    `process_document` (above) runs as a bare `asyncio.create_task` with no
+    `process_document` (above) runs as a background task (`spawn`) with no
     persistence across process restarts (see its docstring) - if the process
     dies or reloads mid-pipeline, the task is gone with no trace: the
     document is left in a non-terminal status (uploaded/extracting/
@@ -514,8 +730,8 @@ async def recover_stuck_documents() -> int:
     once it is old enough instead of being re-run on every restart.
     Returns how many documents were re-queued.
     """
-    import asyncio
     from app.database import SessionLocal
+    from app.utils.background import spawn
 
     with SessionLocal() as db:
         stuck_ids = [
@@ -535,6 +751,7 @@ async def recover_stuck_documents() -> int:
         db.commit()
 
     for document_id, user_id in stuck_ids:
-        asyncio.create_task(DocumentService(SessionLocal()).process_document(document_id, user_id))
+        # process_document opens its own short-lived sessions; no request session needed.
+        spawn(DocumentService(None).process_document(document_id, user_id))
 
     return len(stuck_ids)

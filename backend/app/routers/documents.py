@@ -4,15 +4,17 @@ from sqlalchemy.orm import Session
 from typing import Optional
 from urllib.parse import quote
 from uuid import UUID
-import asyncio
 from app.database import get_db
 from app.schemas.document import (
     DocumentResponse, DocumentListResponse, DocumentStatusResponse, DocumentProcessRequest
 )
 from app.services.document_service import DocumentService
-from app.services.storage import storage, figure_key
+from starlette.concurrency import run_in_threadpool
+from app.services.storage import storage
+from app.ai.figures import load_figure
 from app.ai.document_processor import render_page_png
-from app.services.quiz_service import backfill_document_topics_in_background
+from app.services.quiz_service import start_topic_backfill
+from app.utils.background import spawn
 from app.models.document import DocumentStatus
 from app.utils.security import get_current_user
 from app.models import User
@@ -57,9 +59,12 @@ async def get_documents(
     # feel slow, not just the documents list. A document missing topics just
     # shows none THIS load; they appear on the next one once the background
     # task finishes (a few seconds later).
+    # This list is polled every few seconds while a file is processed:
+    # start_topic_backfill never runs two detections for one document at
+    # once, and retries a failed one only after a few minutes.
     for doc in documents:
         if doc.status == DocumentStatus.READY and not doc.topics_json:
-            asyncio.create_task(backfill_document_topics_in_background(doc.id, current_user.id))
+            start_topic_backfill(doc.id, current_user.id)
     return DocumentListResponse(total=total, documents=documents)
 
 
@@ -89,7 +94,7 @@ async def upload_document(
     # Kick off the RAG pipeline (extract -> chunk -> embed -> Qdrant) in the
     # background so this response returns immediately. The task creates its
     # own DB session, so it is safe to let it outlive this request.
-    asyncio.create_task(service.process_document(document.id, current_user.id))
+    spawn(service.process_document(document.id, current_user.id))
 
     return document
 
@@ -151,14 +156,16 @@ async def get_document_figure(
     """Serve an extracted figure image for a document.
 
     Only the bare filename is used (figure_key takes its basename), resolved
-    under the document's own figure key prefix - no path traversal.
+    under the document's own figure key prefix - no path traversal. A
+    scanned page's virtual figure ("page-NNN.png") is that page rendered
+    from the PDF (load_figure).
     """
     document = service.get_document_by_id(document_id, current_user.id)
     if not document:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
         )
-    data = await storage.try_get(figure_key(current_user.id, document_id, filename))
+    data = await load_figure(current_user.id, document_id, filename)
     if data is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Figure not found")
     media_type = "image/jpeg" if filename.lower().endswith((".jpg", ".jpeg")) else "image/png"
@@ -174,19 +181,21 @@ async def get_document_page_image(
 ):
     """Rasterize one page of the document's original PDF as a PNG - lets the
     frontend show the actual slide/page alongside a RAG excerpt's text (see
-    Lộ trình "Học" screen), not just the extracted text. Rendered on demand;
-    storage keeps the PDF bytes cached in memory, so N pages of one document
-    fetch it from R2 once.
+    Lộ trình "Học" screen), not just the extracted text. Rendered on demand
+    in a worker thread (rendering is CPU work: on the event loop it would
+    stall every other request); storage keeps the PDF bytes cached in memory,
+    so N pages of one document fetch it from R2 once. A document's PDF never
+    changes, so the browser may keep the image for a day.
     """
     document = service.get_document_by_id(document_id, current_user.id)
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
     data = await storage.try_get(document.file_path) if page_no >= 1 else None
     # page_no is 1-based; 0/negative would index from the end (doc[-1]).
-    png = render_page_png(data, page_no) if data else None
+    png = await run_in_threadpool(render_page_png, data, page_no) if data else None
     if not png:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Page not found")
-    return Response(content=png, media_type="image/png")
+    return Response(content=png, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.get("/{document_id}/status", response_model=DocumentStatusResponse)
@@ -227,5 +236,5 @@ async def reprocess_document(
     Resets status and re-queues processing.
     """
     document = service.reprocess_document(document_id, current_user.id)
-    asyncio.create_task(service.process_document(document.id, current_user.id))
+    spawn(service.process_document(document.id, current_user.id))
     return document

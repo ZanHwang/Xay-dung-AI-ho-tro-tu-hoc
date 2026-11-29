@@ -873,21 +873,52 @@ class QuizService:
         return row
 
 
+# Topic detection is an AI call, and the pages that trigger it (the documents
+# list, polled every few seconds while a file is processed; Lộ trình; Hôm nay)
+# load often. Per document: never two runs at once, and a new run at most once
+# every TOPIC_RETRY_SECONDS (a run that found nothing caches "[]" and is not
+# retried at all - see ensure_document_topics).
+TOPIC_RETRY_SECONDS = 600
+_topic_running: set = set()
+_topic_started: dict = {}
+
+
+def start_topic_backfill(document_id: UUID, user_id: UUID) -> None:
+    """Start topic detection for a document in the background, unless it is
+    running already or was started less than TOPIC_RETRY_SECONDS ago."""
+    import time
+    from app.utils.background import spawn
+    if document_id in _topic_running:
+        return
+    now = time.monotonic()
+    if now - _topic_started.get(document_id, -TOPIC_RETRY_SECONDS) < TOPIC_RETRY_SECONDS:
+        return
+    _topic_started[document_id] = now
+    spawn(backfill_document_topics_in_background(document_id, user_id))
+
+
 async def backfill_document_topics_in_background(document_id: UUID, user_id: UUID) -> None:
-    """Compute + cache Document.topics_json for one document WITHOUT the
-    caller waiting on it - meant to be scheduled with `asyncio.create_task`
-    from a request handler that needs to respond immediately (GET /documents/,
-    PathService.document_topic_groups), not block on a RAG+LLM round trip.
+    """Compute + cache Document.topics_json for one document. Awaited by
+    process_document right after a document becomes ready, and started in
+    the background (start_topic_backfill) by request handlers that must
+    respond immediately (GET /documents/, PathService).
 
     Opens its own short-lived session rather than reusing the request's
     (same reasoning as DocumentService.process_document / recover_stuck_documents:
     the request's session/connection is gone by the time this runs, since the
     request already returned)."""
+    import time
     from app.database import SessionLocal
-    with SessionLocal() as s:
-        doc = s.query(Document).filter(Document.id == document_id).first()
-        if doc:
-            try:
+    if document_id in _topic_running:
+        return
+    _topic_running.add(document_id)
+    _topic_started[document_id] = time.monotonic()
+    try:
+        with SessionLocal() as s:
+            doc = s.query(Document).filter(Document.id == document_id).first()
+            if doc:
                 await QuizService(s).ensure_document_topics(user_id, doc)
-            except Exception:
-                pass
+    except Exception:
+        pass
+    finally:
+        _topic_running.discard(document_id)

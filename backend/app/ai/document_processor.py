@@ -5,10 +5,11 @@ PDFs are read with PyMuPDF (keeps page structure better than pypdf for
 formulas); each page's text is tagged `[Trang N]` so answers can cite which
 page they came from. Scan-only pages (no text layer) are flagged for OCR in
 the service layer. Embedded images large enough to be figures are detected
-here too - the service captions them with the vision model.
+here too (PdfFile.figures) - the service captions them with the vision model.
 """
 import io
 import re
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
@@ -41,16 +42,6 @@ OCR_DPI = 150
 
 def _open(data: bytes):
     return fitz.open(stream=data, filetype="pdf")
-
-
-def extract_text(data: bytes) -> str:
-    """Extract readable text from a stored PDF (text layers only - uploads are
-    PDF-only, see document_service.ALLOWED_EXTENSIONS).
-
-    Returns an empty string when there is no reliable text layer (scanned
-    PDFs) - the service layer detects those pages and runs OCR.
-    """
-    return _extract_pdf(data)
 
 
 def page_texts(data: bytes) -> List[Tuple[int, str, bool]]:
@@ -120,92 +111,89 @@ def render_page_png(data: bytes, page_no: int, dpi: int = OCR_DPI) -> Optional[b
         return None
 
 
-def figure_info(data: bytes) -> List[Dict[str, Any]]:
-    """Find embedded images large enough to be figures or charts in a PDF.
+class PdfFile:
+    """One PDF opened once for a whole processing run.
 
-    Returns [{"page": n, "xref": int, "bbox": [x0,y0,x1,y1]}] - one entry per
-    candidate figure, in document order.
+    Opening the file is the costly part, so the pipeline keeps one PdfFile
+    instead of re-opening the bytes for every page and figure. PyMuPDF is not
+    safe to use from several threads on one document, and the pipeline calls
+    these methods from worker threads (run_in_threadpool) while several AI
+    calls are in flight: each method holds the lock.
+    Raises ValueError when the bytes are not a readable PDF.
     """
-    if not _HAS_PYMUPDF:
-        return []
-    out: List[Dict[str, Any]] = []
-    try:
-        doc = _open(data)
-    except Exception:
-        return out
-    try:
-        for i, page in enumerate(doc, 1):
-            for info in page.get_image_info():
-                width = info.get("width") or 0
-                height = info.get("height") or 0
-                if not (width and height and width * height >= MIN_FIGURE_AREA):
+
+    FIGURE_DPI = 110
+
+    def __init__(self, data: bytes):
+        if not _HAS_PYMUPDF:
+            raise ValueError("PyMuPDF is not installed")
+        try:
+            self._doc = _open(data)
+        except Exception as exc:
+            raise ValueError("not a readable PDF") from exc
+        self._lock = threading.Lock()
+
+    def close(self) -> None:
+        with self._lock:
+            self._doc.close()
+
+    def pages(self) -> List[Tuple[int, str, bool]]:
+        """(page_no, text, needs_ocr) per page - same rule as page_texts."""
+        with self._lock:
+            out = []
+            for i, page in enumerate(self._doc, 1):
+                text = (page.get_text("text") or "").strip()
+                out.append((i, text, len(text) < MIN_TEXT_LENGTH))
+            return out
+
+    def render(self, page_no: int, dpi: int = OCR_DPI) -> Optional[bytes]:
+        """One page as a PNG (for OCR)."""
+        with self._lock:
+            try:
+                return self._doc[page_no - 1].get_pixmap(dpi=dpi).tobytes("png")
+            except Exception:
+                return None
+
+    def figures(self, skip_pages=()) -> List[Dict[str, Any]]:
+        """Embedded pictures big enough to be figures, each picture ONCE.
+
+        Returns [{"page", "bbox", "digest"}] in document order. A picture
+        repeated across pages (a logo, a slide background) is one entry: by
+        its content hash (`digest`), which also catches the same picture
+        stored twice under different xrefs (merged PDFs). Pages in
+        `skip_pages` are skipped: a scanned page is itself one full-page
+        picture, already read by OCR.
+        """
+        out: List[Dict[str, Any]] = []
+        seen = set()
+        with self._lock:
+            for i, page in enumerate(self._doc, 1):
+                if i in skip_pages:
                     continue
-                out.append({
-                    "page": i,
-                    "xref": info.get("xref") or 0,
-                    "bbox": info.get("bbox") or [0, 0, 0, 0],
-                })
-    finally:
-        doc.close()
-    return out
+                for info in page.get_image_info(hashes=True, xrefs=True):
+                    width = info.get("width") or 0
+                    height = info.get("height") or 0
+                    if not (width and height and width * height >= MIN_FIGURE_AREA):
+                        continue
+                    digest = info.get("digest")
+                    key = digest.hex() if digest else f"xref-{info.get('xref')}-{i}"
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    out.append({"page": i, "bbox": info.get("bbox") or [0, 0, 0, 0], "digest": key})
+        return out
 
-
-def figure_bytes(data: bytes, info: Dict[str, Any]) -> Tuple[Optional[bytes], str]:
-    """Return (image_bytes, mime_type) for a detected figure.
-
-    Prefers the embedded image data; falls back to rendering its page
-    region. Returns (None, "image/png") when neither works (e.g. without
-    PyMuPDF the whole figure feature is skipped).
-    """
-    if not _HAS_PYMUPDF:
-        return None, "image/png"
-    try:
-        doc = _open(data)
-    except Exception:
-        return None, "image/png"
-    try:
-        if info.get("xref"):
-            img = doc.extract_image(info["xref"])
-            if img and img.get("image"):
-                ext = img.get("ext", "png").lower()
-                mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
-                return img["image"], mime
+    def figure_png(self, info: Dict[str, Any]) -> Optional[bytes]:
+        """The figure's region of its page, rendered as a PNG."""
         x0, y0, x1, y1 = (float(v) for v in (info.get("bbox") or [0, 0, 0, 0]))
         if x1 <= x0 or y1 <= y0:
-            return None, "image/png"
-        pix = doc[info["page"] - 1].get_pixmap(clip=fitz.Rect(x0, y0, x1, y1), dpi=110)
-        return pix.tobytes("png"), "image/png"
-    except Exception:
-        return None, "image/png"
-    finally:
-        doc.close()
-
-
-def _extract_pdf(data: bytes) -> str:
-    parts: List[str] = []
-    if _HAS_PYMUPDF:
-        try:
-            doc = _open(data)
-        except Exception:
-            doc = None
-        if doc is not None:
+            return None
+        with self._lock:
             try:
-                for i, page in enumerate(doc, 1):
-                    text = (page.get_text("text") or "").strip()
-                    if text:
-                        parts.append(f"[Trang {i}]\n{text}")
-            finally:
-                doc.close()
-            return "\n\n".join(parts)
-    try:
-        reader = PdfReader(io.BytesIO(data))
-    except Exception:
-        return ""
-    for i, page in enumerate(reader.pages, 1):
-        text = (page.extract_text() or "").strip()
-        if text:
-            parts.append(f"[Trang {i}]\n{text}")
-    return "\n\n".join(parts)
+                page = self._doc[info["page"] - 1]
+                return page.get_pixmap(clip=fitz.Rect(x0, y0, x1, y1), dpi=self.FIGURE_DPI).tobytes("png")
+            except Exception:
+                return None
 
 
 _PAGE_MARKER = re.compile(r"\[Trang \d+\]")

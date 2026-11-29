@@ -16,9 +16,7 @@ This supersedes the previous subject-wide merged list that used to live on
 Subject (suggested_topics_json/topics_order_ready - removed, owner-confirmed
 cleanup).
 """
-import asyncio
 import json
-import time
 from datetime import datetime
 from typing import List, Optional
 from uuid import UUID
@@ -31,16 +29,11 @@ from fastapi import HTTPException
 from app.models import Subject, Quiz, QuizQuestion, QuizResult, Document, DocumentStatus, DocumentStudy, TopicLesson, Conversation, Message
 from app.ai.llm import llm_manager
 from app.ai.rag import RAGPipeline
-from app.services.quiz_service import QuizService, backfill_document_topics_in_background
+from app.services.quiz_service import QuizService, start_topic_backfill
 from app.config import settings
 
 # A topic is "done" once the best score on a quiz scoped to it reaches this.
 COMPLETION_THRESHOLD = 0.70
-
-# continue_topic: document id -> when its background topic detection was last
-# started (time.monotonic), so reloading Hôm nay doesn't start it again and again.
-BACKFILL_RETRY_SECONDS = 600
-_backfill_started: dict = {}
 
 
 def _topic_states(topics: List[str], attempts) -> List[dict]:
@@ -130,7 +123,7 @@ class PathService:
             if doc.topics_json:
                 topics = json.loads(doc.topics_json)
             else:
-                asyncio.create_task(backfill_document_topics_in_background(doc.id, user_id))
+                start_topic_backfill(doc.id, user_id)
                 continue
             if not topics:
                 continue
@@ -192,12 +185,9 @@ class PathService:
                 preparing = True
             elif doc.topics_json is None:
                 preparing = True
-                # Hôm nay is opened often: start the (AI) topic detection at
-                # most once per document every few minutes.
-                now = time.monotonic()
-                if now - _backfill_started.get(doc.id, -BACKFILL_RETRY_SECONDS) >= BACKFILL_RETRY_SECONDS:
-                    _backfill_started[doc.id] = now
-                    asyncio.create_task(backfill_document_topics_in_background(doc.id, user_id))
+                # Hôm nay is opened often: start_topic_backfill runs the (AI)
+                # topic detection at most once per document every few minutes.
+                start_topic_backfill(doc.id, user_id)
             elif json.loads(doc.topics_json):
                 roads.append(doc)
 

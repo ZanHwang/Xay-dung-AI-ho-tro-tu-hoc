@@ -1,9 +1,9 @@
 import asyncio
-from typing import Any, Dict, List, Optional, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, TypeVar
 from uuid import UUID, uuid4
 
 from qdrant_client import AsyncQdrantClient, models
-from qdrant_client.http.exceptions import ApiException
+from qdrant_client.http.exceptions import ApiException, UnexpectedResponse
 
 from app.ai.embedding import EmbeddingProvider
 from app.config import settings
@@ -14,6 +14,16 @@ from app.config import settings
 _UPSERT_MAX_ATTEMPTS = 5
 _UPSERT_BACKOFF_BASE_SECONDS = 2.0
 _UPSERT_BACKOFF_CAP_SECONDS = 30.0
+# Points per upsert request. One point is ~16 KB of JSON (768 floats + text);
+# Qdrant refuses a request over 32 MB, i.e. ~2000 chunks (a ~400-page book).
+UPSERT_BATCH = 200
+
+T = TypeVar("T")
+
+
+def _missing_collection(exc: Exception) -> bool:
+    """Qdrant answered 404: the collection does not exist (yet)."""
+    return isinstance(exc, UnexpectedResponse) and exc.status_code == 404
 
 
 class QdrantStore:
@@ -35,6 +45,10 @@ class QdrantStore:
 
     async def ensure_collection(self) -> None:
         """Create the collection (and its payload indexes) if missing.
+
+        Runs once at startup (main.py) and again only when Qdrant answers that
+        the collection is missing (_with_collection) - not before every
+        search: that cost three extra round trips (~0.9 s) per question.
 
         Qdrant requires a payload index on any key used in a filter, so we
         index ``user_id`` and ``document_id`` here. This is idempotent and
@@ -61,6 +75,34 @@ class QdrantStore:
                 # Index already exists (or the field is empty on a brand-new
                 # collection) - safe to ignore.
                 pass
+
+    async def _with_collection(self, call: Callable[[], Awaitable[T]]) -> T:
+        """Run `call`; if the collection is missing, create it and run it once more."""
+        try:
+            return await call()
+        except ApiException as exc:
+            if not _missing_collection(exc):
+                raise
+        await self.ensure_collection()
+        return await call()
+
+    async def _retrying(self, call: Callable[[], Awaitable[T]], what: str) -> T:
+        """Run `call` with the retry budget for network blips (and a missing
+        collection created on the way)."""
+        for attempt in range(1, _UPSERT_MAX_ATTEMPTS + 1):
+            try:
+                return await self._with_collection(call)
+            except ApiException as exc:
+                # Network blip or bad response talking to Qdrant Cloud -
+                # retry with backoff instead of failing the whole document
+                # on one transient failure.
+                if attempt == _UPSERT_MAX_ATTEMPTS:
+                    raise RuntimeError(
+                        f"Qdrant: {what} sau {_UPSERT_MAX_ATTEMPTS} lần thử "
+                        f"({type(exc).__name__}: {exc})"
+                    ) from exc
+                await asyncio.sleep(min(_UPSERT_BACKOFF_BASE_SECONDS ** attempt, _UPSERT_BACKOFF_CAP_SECONDS))
+        raise AssertionError("unreachable")
 
     async def store_chunks(
         self,
@@ -96,24 +138,14 @@ class QdrantStore:
             for index, (text, vector) in enumerate(zip(chunks, vectors))
         ]
 
-        last_error: Exception | None = None
-        for attempt in range(1, _UPSERT_MAX_ATTEMPTS + 1):
-            try:
-                await self.client.upsert(collection_name=self.collection, points=points)
-                return len(points)
-            except ApiException as exc:
-                # Network blip or bad response talking to Qdrant Cloud -
-                # retry with backoff instead of failing the whole document
-                # on one transient failure.
-                last_error = exc
-                if attempt == _UPSERT_MAX_ATTEMPTS:
-                    raise RuntimeError(
-                        f"Qdrant: không lưu được vector sau {_UPSERT_MAX_ATTEMPTS} lần thử "
-                        f"({type(exc).__name__}: {exc})"
-                    ) from exc
-                await asyncio.sleep(min(_UPSERT_BACKOFF_BASE_SECONDS ** attempt, _UPSERT_BACKOFF_CAP_SECONDS))
-        # Unreachable: the loop above always returns or raises.
-        raise RuntimeError(f"Qdrant: không lưu được vector ({last_error})")
+        # In batches (UPSERT_BATCH), each with its own retries.
+        for start in range(0, len(points), UPSERT_BATCH):
+            batch = points[start:start + UPSERT_BATCH]
+            await self._retrying(
+                lambda batch=batch: self.client.upsert(collection_name=self.collection, points=batch),
+                "không lưu được vector",
+            )
+        return len(points)
 
     async def search(
         self,
@@ -129,9 +161,8 @@ class QdrantStore:
         returns) drops anything below it - use it when the caller wants
         "however many are actually relevant" rather than a fixed top-N.
         """
-        await self.ensure_collection()
-
-        vector = (await self.embedding.embed([query]))[0]
+        # A person is waiting: few, short retries (see EmbeddingProvider.embed).
+        vector = (await self.embedding.embed([query], interactive=True))[0]
         conditions = [
             models.FieldCondition(
                 key="user_id", match=models.MatchValue(value=str(user_id))
@@ -145,14 +176,14 @@ class QdrantStore:
                 )
             )
 
-        response = await self.client.query_points(
+        response = await self._with_collection(lambda: self.client.query_points(
             collection_name=self.collection,
             query=vector,
             query_filter=models.Filter(must=conditions),
             limit=limit,
             score_threshold=score_threshold,
             with_payload=True,
-        )
+        ))
 
         results = []
         for point in response.points:
@@ -181,31 +212,23 @@ class QdrantStore:
         must not fail the whole (re-)processing attempt before it even gets
         to upsert the new chunks.
         """
-        for attempt in range(1, _UPSERT_MAX_ATTEMPTS + 1):
-            try:
-                await self.client.delete(
-                    collection_name=self.collection,
-                    points_selector=models.Filter(
-                        must=[
-                            models.FieldCondition(
-                                key="document_id",
-                                match=models.MatchValue(value=str(document_id)),
-                            ),
-                            models.FieldCondition(
-                                key="user_id",
-                                match=models.MatchValue(value=str(user_id)),
-                            ),
-                        ]
-                    ),
-                )
-                return
-            except ApiException as exc:
-                if attempt == _UPSERT_MAX_ATTEMPTS:
-                    raise RuntimeError(
-                        f"Qdrant: không xóa được dữ liệu cũ sau {_UPSERT_MAX_ATTEMPTS} lần thử "
-                        f"({type(exc).__name__}: {exc})"
-                    ) from exc
-                await asyncio.sleep(min(_UPSERT_BACKOFF_BASE_SECONDS ** attempt, _UPSERT_BACKOFF_CAP_SECONDS))
-
+        await self._retrying(
+            lambda: self.client.delete(
+                collection_name=self.collection,
+                points_selector=models.Filter(
+                    must=[
+                        models.FieldCondition(
+                            key="document_id",
+                            match=models.MatchValue(value=str(document_id)),
+                        ),
+                        models.FieldCondition(
+                            key="user_id",
+                            match=models.MatchValue(value=str(user_id)),
+                        ),
+                    ]
+                ),
+            ),
+            "không xóa được dữ liệu cũ",
+        )
 
 qdrant_store = QdrantStore()

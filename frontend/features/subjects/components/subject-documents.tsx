@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { Download, Ellipsis, FileText, FileUp, Loader2, RefreshCw, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -34,9 +34,20 @@ const ALLOWED_DISPLAY = ["PDF"];
 // would refuse a second run anyway.
 const STUCK_AFTER_MS = 5 * 60 * 1000;
 
-function isStuckOrFailed(document: ApiDocument): boolean {
+// While any document is still being processed, the list is fetched again
+// this often, so statuses change on screen without a reload.
+const POLL_MS = 5000;
+
+function isFinished(document: ApiDocument): boolean {
+  return document.status === "ready" || document.status === "failed";
+}
+
+/** "Xử lý lại" is offered for a failed document, a ready one the server says
+ * is missing pages/figures (error_message), and one silent too long. */
+function canReprocess(document: ApiDocument): boolean {
   if (document.status === "failed") return true;
-  if (document.status === "ready" || document.status === "uploading") return false;
+  if (document.status === "ready") return Boolean(document.error_message);
+  if (document.status === "uploading") return false;
   return Date.now() - serverTime(document.updated_at) > STUCK_AFTER_MS;
 }
 
@@ -108,6 +119,45 @@ export function SubjectDocuments({ subjectId }: { subjectId: string }) {
   const [viewing, setViewing] = useState<ApiDocument | null>(null);
   const [reading, setReading] = useState<ApiDocument | null>(null);
   const [uploads, setUploads] = useState<UploadItem[]>([]);
+
+  // Poll while something is still processing: every POLL_MS, paused while the
+  // browser tab is hidden, at once when it shows again. Stops by itself once
+  // every document is ready or failed (the effect re-runs on that change).
+  const processing = documents.some((document) => !isFinished(document));
+  // What is on screen, read by the poll to notice documents that just finished.
+  const shown = useRef(documents);
+  useEffect(() => {
+    shown.current = documents;
+  }, [documents]);
+  useEffect(() => {
+    if (!processing) return;
+    let disposed = false;
+    const refresh = () => {
+      if (document.hidden) return;
+      listDocuments(subjectId)
+        .then((items) => {
+          if (disposed) return;
+          const before = new Map(shown.current.map((item) => [item.id, item]));
+          const done = items.filter((item) => item.status === "ready" && before.get(item.id) && !isFinished(before.get(item.id)!));
+          if (done.length === 1) setNotice(`Tài liệu "${done[0].filename}" đã sẵn sàng.`);
+          else if (done.length > 1) setNotice(`${done.length} tài liệu đã sẵn sàng.`);
+          setDocuments(items);
+        })
+        .catch(() => {
+          // Best-effort: the next round tries again.
+        });
+    };
+    const timer = window.setInterval(refresh, POLL_MS);
+    const onVisible = () => {
+      if (!document.hidden) refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [processing, subjectId]);
 
   useEffect(() => {
     let disposed = false;
@@ -183,7 +233,8 @@ export function SubjectDocuments({ subjectId }: { subjectId: string }) {
         }
       }
 
-      setDocuments((current) => [...results, ...current]);
+      // A poll may have listed them already: keep each document once.
+      setDocuments((current) => [...results, ...current.filter((item) => !results.some((added) => added.id === item.id))]);
       setFiles([]);
       setNotice(`Đã thêm ${results.length} tài liệu lên máy chủ.`);
     } catch (uploadError) {
@@ -291,6 +342,14 @@ export function SubjectDocuments({ subjectId }: { subjectId: string }) {
                   <span>{formatFileSize(document.file_size)}</span>
                   {document.file_type?.toLowerCase() !== "pdf" ? <span>{document.file_type?.toUpperCase() || "?"}</span> : null}
                 </div>
+                {document.error_message && isFinished(document) ? (
+                  <p
+                    className="meta"
+                    style={{ marginTop: 4, color: document.status === "failed" ? "var(--error)" : "var(--warn)" }}
+                  >
+                    {document.error_message}
+                  </p>
+                ) : null}
               </div>
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 <Button
@@ -318,7 +377,7 @@ export function SubjectDocuments({ subjectId }: { subjectId: string }) {
                     >
                       <Download /> Tải xuống
                     </DropdownMenuItem>
-                    {isStuckOrFailed(document) ? (
+                    {canReprocess(document) ? (
                       <DropdownMenuItem
                         onSelect={() =>
                           void perform(async () => {

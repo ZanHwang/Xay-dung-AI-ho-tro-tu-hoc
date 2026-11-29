@@ -3,11 +3,36 @@
 Moved out of the RAG orchestrator so the reading workspace (document-scoped
 Q&A) can reuse the exact same "look at the top figure-backed hit" flow.
 """
+import re
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
+from starlette.concurrency import run_in_threadpool
+
+from app.ai.document_processor import render_page_png
 from app.ai.vision import inspect_figure
-from app.services.storage import storage, figure_key
+from app.services.storage import storage, document_key, figure_key
+
+# A scanned page has no separate figure files: its figures are part of the
+# page picture. Chunks of such a page that describe a figure carry this
+# virtual filename; load_figure renders the page from the PDF on request.
+_SCANNED_PAGE = re.compile(r"^page-(\d{1,5})\.png$")
+
+
+def scanned_page_figure(page_no: int) -> str:
+    return f"page-{page_no:03d}.png"
+
+
+async def load_figure(user_id: UUID, document_id, filename: str) -> Optional[bytes]:
+    """A figure's image: a stored figure file, or - for a scanned page's
+    virtual figure - the page rendered from the original PDF. None if missing."""
+    match = _SCANNED_PAGE.match(filename)
+    if not match:
+        return await storage.try_get(figure_key(user_id, document_id, filename))
+    data = await storage.try_get(document_key(user_id, document_id))
+    if data is None:
+        return None
+    return await run_in_threadpool(render_page_png, data, int(match.group(1)))
 
 
 async def inspect_top_figure(
@@ -43,7 +68,7 @@ async def inspect_top_figure(
         if not doc_id:
             continue
         filename = result["figure"]
-        image = await storage.try_get(figure_key(user_id, doc_id, filename))
+        image = await load_figure(user_id, doc_id, filename)
         if image is None:
             continue
         mime = "image/jpeg" if filename.lower().endswith((".jpg", ".jpeg")) else "image/png"

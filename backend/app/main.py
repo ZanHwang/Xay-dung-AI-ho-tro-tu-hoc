@@ -50,6 +50,14 @@ async def _lifespan(app: FastAPI):
     # DocumentService.recover_stuck_documents for why this is needed and why
     # it is always safe to run on every boot.
     import logging
+    # Qdrant collection + payload indexes, once per boot (searches no longer
+    # check this every time). If Qdrant is down now, the first store/search
+    # that finds the collection missing creates it (QdrantStore._with_collection).
+    try:
+        from app.ai.qdrant_store import qdrant_store
+        await qdrant_store.ensure_collection()
+    except Exception as exc:  # noqa: BLE001 - startup must stay alive
+        logging.getLogger(__name__).warning("Qdrant collection check skipped at startup: %s", exc)
     try:
         from app.services.document_service import recover_stuck_documents
         count = await recover_stuck_documents()

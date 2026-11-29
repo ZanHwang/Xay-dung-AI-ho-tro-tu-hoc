@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     # figure inspection). Must support images - gpt-4o-mini does, and it is
     # the cheapest vision-capable model in the GPT-4o family.
     vision_model: str = "gpt-4o-mini"
+    # How many OCR / figure-caption calls one document runs at once. The
+    # account allows 2,000,000 tokens/minute; one scanned page is ~37,000 with
+    # gpt-4o-mini, so 4 at a time stays under it while leaving room for chat.
+    vision_concurrency: int = 4
 
     # Conversation memory: how many recent messages are fed to the LLM as
     # context on each call. Tune via ASK_MEMORY_MESSAGES in .env.

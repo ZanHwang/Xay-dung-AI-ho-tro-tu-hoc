@@ -5,6 +5,8 @@ import { Check, Lock, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { QuizController } from "@/features/quiz/hooks/use-quizzes";
 import { QuizOverlay } from "@/features/quiz/components/quiz-overlay";
+import { documentApi, type ApiDocument } from "@/features/subjects/services/document-api";
+import { serverTime } from "@/lib/server-time";
 import { pathApi, type DocumentTopicGroup, type TopicProgress } from "../services/path-api";
 import { TopicLearnDialog } from "./topic-learn-dialog";
 
@@ -30,10 +32,24 @@ function stateLabel(item: TopicProgress): string {
  * Phải CHỌN 1 TÀI LIỆU trước (dropdown) rồi mới hiện danh sách chủ đề của nó
  * - với nhiều tài liệu, hiện hết tất cả cùng lúc sẽ rất dài/rối mắt.
  */
+// No topics yet while a document is still being processed - or has just
+// finished and its topics are still being worked out (a few seconds after it
+// turns ready; given up on TOPICS_GRACE_MS later). Meanwhile the tab asks
+// again every POLL_MS.
+const POLL_MS = 5000;
+const TOPICS_GRACE_MS = 2 * 60 * 1000;
+
+function stillPreparing(document: ApiDocument): boolean {
+  if (document.status === "failed") return false;
+  if (document.status !== "ready") return true;
+  return document.topics.length === 0 && Date.now() - serverTime(document.updated_at) < TOPICS_GRACE_MS;
+}
+
 export function PathTab({ subjectId, quizzes }: { subjectId: string; quizzes: QuizController }) {
   const [groups, setGroups] = useState<DocumentTopicGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [preparing, setPreparing] = useState(false);
   const [opening, setOpening] = useState<{ documentId: string; topic: string } | null>(null);
   const [practiceQuizId, setPracticeQuizId] = useState<string | null>(null);
   // Explicit user choice of which document's path to show. Empty string
@@ -46,10 +62,24 @@ export function PathTab({ subjectId, quizzes }: { subjectId: string; quizzes: Qu
 
   const load = useCallback(() => {
     pathApi.topics(subjectId)
-      .then((rows) => { setGroups(rows); setError(""); })
+      .then(async (rows) => {
+        setGroups(rows);
+        setError("");
+        // Nothing to show: say so correctly while documents are still on their way.
+        const documents = rows.length ? [] : await documentApi.list(subjectId).catch(() => []);
+        setPreparing(documents.some(stillPreparing));
+      })
       .catch((err) => setError(err instanceof Error ? err.message : "Không tải được lộ trình."))
       .finally(() => setLoading(false));
   }, [subjectId]);
+
+  useEffect(() => {
+    if (!preparing) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) load();
+    }, POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [preparing, load]);
 
   useEffect(() => {
     // No synchronous reset of loading/error here: the parent remounts this
@@ -72,6 +102,10 @@ export function PathTab({ subjectId, quizzes }: { subjectId: string; quizzes: Qu
 
         {loading ? (
           <p className="meta" style={{ marginTop: 20 }}>Đang tải lộ trình…</p>
+        ) : groups.length === 0 && preparing ? (
+          <p className="meta" style={{ marginTop: 20 }}>
+            Tài liệu đang được xử lý, lộ trình sẽ tự hiện khi xong.
+          </p>
         ) : groups.length === 0 ? (
           <p className="meta" style={{ marginTop: 20 }}>
             Môn này chưa có chủ đề nào — tải tài liệu lên để AI tìm chủ đề và bắt đầu lộ trình.

@@ -56,7 +56,11 @@ def no_backfill(monkeypatch):
         started.append(document_id)
         return asyncio.sleep(0)
 
-    monkeypatch.setattr("app.services.path_service.backfill_document_topics_in_background", record)
+    import app.services.quiz_service as quiz_service
+    monkeypatch.setattr(quiz_service, "backfill_document_topics_in_background", record)
+    # start_topic_backfill remembers what it started (module state): start clean.
+    monkeypatch.setattr(quiz_service, "_topic_started", {})
+    monkeypatch.setattr(quiz_service, "_topic_running", set())
     return started
 
 

@@ -8,7 +8,6 @@ from fastapi import HTTPException
 
 from app.database import Base, SessionLocal, engine
 from app.models import Document, DocumentStatus
-from app.services import document_service
 from app.services.document_service import DocumentService, recover_stuck_documents
 
 
@@ -54,32 +53,7 @@ def test_heartbeat_moves_updated_at_forward():
     assert datetime.utcnow() - load(document_id).updated_at < timedelta(seconds=30)
 
 
-def test_every_ocr_page_and_figure_sends_a_heartbeat(monkeypatch):
-    beats = []
-
-    async def fake_ocr(png):
-        return "chữ đọc được"
-
-    async def fake_caption(image, mime):
-        return "mô tả hình"
-
-    async def fake_put(*args, **kwargs):
-        return None
-
-    monkeypatch.setattr(DocumentService, "_heartbeat", staticmethod(lambda document_id: beats.append(document_id)))
-    monkeypatch.setattr(DocumentService, "_set_status", lambda *args, **kwargs: None)
-    monkeypatch.setattr(document_service, "page_texts", lambda data: [(1, "", True), (2, "", True), (3, "có chữ", False)])
-    monkeypatch.setattr(document_service, "render_page_png", lambda data, page_no: b"png")
-    monkeypatch.setattr(document_service, "ocr_page", fake_ocr)
-    monkeypatch.setattr(document_service, "figure_info", lambda data: [{"page": 1, "xref": 1, "bbox": [0, 0, 1, 1]}])
-    monkeypatch.setattr(document_service, "figure_bytes", lambda data, info: (b"img", "image/png"))
-    monkeypatch.setattr(document_service, "caption_figure", fake_caption)
-    monkeypatch.setattr(document_service.storage, "put", fake_put)
-    document_id = uuid.uuid4()
-
-    asyncio.run(DocumentService(None)._process_pdf(document_id, uuid.uuid4(), b"%PDF"))
-
-    assert beats == [document_id] * 3  # two scanned pages, one figure
+# Per page / per figure heartbeats: tests/test_pdf_pipeline.py
 
 
 # ---------------------------------------------------------------- "Xử lý lại"
