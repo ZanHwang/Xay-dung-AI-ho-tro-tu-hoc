@@ -9,6 +9,8 @@ import { authApi, authErrorMessage, type UserProfile } from "../services/auth-ap
 import { reviewStore } from "@/features/reviews/services/review-store";
 import { dashboardStore } from "@/features/dashboard/services/dashboard-store";
 import { ServerWakeNotice } from "@/components/shared/server-wake-notice";
+import { clearSavedConversations } from "@/features/tutor/services/conversation-store";
+import { clearSavedQuizzes } from "@/features/quiz/services/quiz-store";
 import { onSessionLost, type SessionLoss } from "@/services/http-client";
 
 const LOSS_TEXT: Record<SessionLoss, string> = {
@@ -60,6 +62,16 @@ export function UserWorkspace() {
       // happens to call refresh().
       reviewStore.reset();
       dashboardStore.reset();
+      // The account's chats and quizzes saved in this browser go too: the
+      // server keeps them, and a shared computer should not.
+      if (user) {
+        try {
+          clearSavedConversations(window.localStorage, user.id);
+          clearSavedQuizzes(window.localStorage, user.id);
+        } catch {
+          // storage blocked: nothing was saved there either
+        }
+      }
       router.replace("/");
     } catch (err) {
       setError(authErrorMessage(err));

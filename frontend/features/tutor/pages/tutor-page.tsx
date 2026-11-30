@@ -19,6 +19,7 @@ type Editor = { id: string; title: string };
 
 export function TutorPage({ subjects, chats, onCreateQuiz, isVisible }: Props) {
   const [editor, setEditor] = useState<Editor | null>(null);
+  const [renameError, setRenameError] = useState("");
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [attachments, setAttachments] = useState<Record<string, File[]>>({});
@@ -156,7 +157,7 @@ export function TutorPage({ subjects, chats, onCreateQuiz, isVisible }: Props) {
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent className="menu-panel" align="end">
-                  <DropdownMenuItem onSelect={() => setEditor({ id: active.id, title: active.title })}>
+                  <DropdownMenuItem onSelect={() => { setRenameError(""); setEditor({ id: active.id, title: active.title }); }}>
                     <Pencil /> Đổi tên cuộc hội thoại
                   </DropdownMenuItem>
                   <DropdownMenuItem variant="destructive" onSelect={() => setDeleteId(active.id)}>
@@ -257,8 +258,14 @@ export function TutorPage({ subjects, chats, onCreateQuiz, isVisible }: Props) {
             <form className="space-y-4" onSubmit={(event) => {
               event.preventDefault();
               if (!editor.title.trim()) return;
-              chats.store.rename(editor.id, editor.title);
+              const { id, title } = editor;
+              setRenameError("");
               setEditor(null);
+              chats.rename(id, title).catch((err: unknown) => {
+                // The old title is back: reopen the dialog with the reason.
+                setEditor({ id, title });
+                setRenameError(err instanceof Error ? err.message : "Không đổi được tên.");
+              });
             }}>
               <label className="field">
                 Tên cuộc hội thoại
@@ -266,6 +273,7 @@ export function TutorPage({ subjects, chats, onCreateQuiz, isVisible }: Props) {
                   onChange={(event) => setEditor({ ...editor, title: event.target.value })}
                   placeholder="Ví dụ: Ôn tập chương 1" className="input" />
               </label>
+              {renameError ? <p role="alert" className="err">{renameError}</p> : null}
               <div className="flex justify-end gap-2">
                 <Button type="button" variant="ghost" onClick={() => setEditor(null)}>Hủy</Button>
                 <Button type="submit" disabled={!editor.title.trim()}>Lưu tên</Button>

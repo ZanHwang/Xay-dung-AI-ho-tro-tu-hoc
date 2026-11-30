@@ -6,7 +6,6 @@ import { Button } from "@/components/ui/button";
 import type { QuizController } from "@/features/quiz/hooks/use-quizzes";
 import { QuizOverlay } from "@/features/quiz/components/quiz-overlay";
 import { documentApi, type ApiDocument } from "@/features/subjects/services/document-api";
-import { serverTime } from "@/lib/server-time";
 import { pathApi, type DocumentTopicGroup, type TopicProgress } from "../services/path-api";
 import { TopicLearnDialog } from "./topic-learn-dialog";
 
@@ -32,24 +31,27 @@ function stateLabel(item: TopicProgress): string {
  * Phải CHỌN 1 TÀI LIỆU trước (dropdown) rồi mới hiện danh sách chủ đề của nó
  * - với nhiều tài liệu, hiện hết tất cả cùng lúc sẽ rất dài/rối mắt.
  */
-// No topics yet while a document is still being processed - or has just
-// finished and its topics are still being worked out (a few seconds after it
-// turns ready; given up on TOPICS_GRACE_MS later). Meanwhile the tab asks
-// again every POLL_MS.
+// Documents without a topic list yet: still processing, topics being looked
+// for, none found, or the search failed (with the reason). While any is on
+// its way the tab asks again every POLL_MS.
 const POLL_MS = 5000;
-const TOPICS_GRACE_MS = 2 * 60 * 1000;
 
-function stillPreparing(document: ApiDocument): boolean {
-  if (document.status === "failed") return false;
-  if (document.status !== "ready") return true;
-  return document.topics.length === 0 && Date.now() - serverTime(document.updated_at) < TOPICS_GRACE_MS;
+function withoutTopics(document: ApiDocument): boolean {
+  if (document.status === "failed") return false; // the Tài liệu tab shows that
+  return document.status !== "ready" || document.topics_status !== "ready";
+}
+
+function onItsWay(document: ApiDocument): boolean {
+  return document.status !== "ready" || !document.topics_status || document.topics_status === "pending";
 }
 
 export function PathTab({ subjectId, quizzes }: { subjectId: string; quizzes: QuizController }) {
   const [groups, setGroups] = useState<DocumentTopicGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [preparing, setPreparing] = useState(false);
+  const [waiting, setWaiting] = useState<ApiDocument[]>([]);
+  const [retrying, setRetrying] = useState<string | null>(null);
+  const preparing = waiting.some(onItsWay);
   const [opening, setOpening] = useState<{ documentId: string; topic: string } | null>(null);
   const [practiceQuizId, setPracticeQuizId] = useState<string | null>(null);
   // Explicit user choice of which document's path to show. Empty string
@@ -61,13 +63,11 @@ export function PathTab({ subjectId, quizzes }: { subjectId: string; quizzes: Qu
   const activeGroup = groups.find((g) => g.documentId === selectedDocumentId) ?? groups[0] ?? null;
 
   const load = useCallback(() => {
-    pathApi.topics(subjectId)
-      .then(async (rows) => {
+    Promise.all([pathApi.topics(subjectId), documentApi.list(subjectId).catch(() => [] as ApiDocument[])])
+      .then(([rows, documents]) => {
         setGroups(rows);
         setError("");
-        // Nothing to show: say so correctly while documents are still on their way.
-        const documents = rows.length ? [] : await documentApi.list(subjectId).catch(() => []);
-        setPreparing(documents.some(stillPreparing));
+        setWaiting(documents.filter(withoutTopics));
       })
       .catch((err) => setError(err instanceof Error ? err.message : "Không tải được lộ trình."))
       .finally(() => setLoading(false));
@@ -100,15 +100,43 @@ export function PathTab({ subjectId, quizzes }: { subjectId: string; quizzes: Qu
           <div role="alert" className="error-box" style={{ marginTop: 12 }}><p>{error}</p></div>
         ) : null}
 
+        {!loading && waiting.length ? (
+          <ul className="work-list" style={{ marginTop: 12 }} aria-label="Tài liệu chưa có lộ trình">
+            {waiting.map((document) => (
+              <li key={document.id} className="list-row wrap">
+                <span className="grow">
+                  <span className="title block">{document.filename}</span>
+                  <span className="sub2 block" role={document.topics_status === "failed" ? "alert" : undefined}>
+                    {document.status !== "ready"
+                      ? "Đang xử lý tài liệu, lộ trình sẽ tự hiện khi xong."
+                      : document.topics_status === "failed"
+                        ? document.topics_error || "AI chưa tìm được chủ đề cho tài liệu này."
+                        : document.topics_status === "empty"
+                          ? "AI không tìm thấy chủ đề nào trong tài liệu này."
+                          : "Đang tìm chủ đề…"}
+                  </span>
+                </span>
+                {document.status === "ready" && (document.topics_status === "failed" || document.topics_status === "empty") ? (
+                  <Button variant="outline" size="sm" disabled={retrying === document.id} onClick={() => {
+                    setRetrying(document.id);
+                    documentApi.retryTopics(document.id)
+                      .then(() => load())
+                      .catch((err: unknown) => setError(err instanceof Error ? err.message : "Không tìm lại được chủ đề."))
+                      .finally(() => setRetrying(null));
+                  }}>
+                    {retrying === document.id ? "Đang gửi…" : "Tìm lại chủ đề"}
+                  </Button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
         {loading ? (
           <p className="meta" style={{ marginTop: 20 }}>Đang tải lộ trình…</p>
-        ) : groups.length === 0 && preparing ? (
+        ) : groups.length === 0 && waiting.length ? null : groups.length === 0 ? (
           <p className="meta" style={{ marginTop: 20 }}>
-            Tài liệu đang được xử lý, lộ trình sẽ tự hiện khi xong.
-          </p>
-        ) : groups.length === 0 ? (
-          <p className="meta" style={{ marginTop: 20 }}>
-            Môn này chưa có chủ đề nào — tải tài liệu lên để AI tìm chủ đề và bắt đầu lộ trình.
+            Môn này chưa có tài liệu — tải tài liệu lên để AI tìm chủ đề và bắt đầu lộ trình.
           </p>
         ) : (
           <>

@@ -31,6 +31,10 @@ export interface ApiDocument {
   // This document's own AI-detected topics, already ordered - used to group
   // "Tạo Quiz" chips and Lộ trình per document (see backend Document.topics).
   topics: string[];
+  // Looking for those topics (Lộ trình): ready | empty (none found) |
+  // pending | failed - with the reason when failed.
+  topics_status?: "ready" | "empty" | "pending" | "failed";
+  topics_error?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -224,10 +228,17 @@ export async function downloadDocumentPage(documentId: string, pageNo: number): 
 // Public service object
 // =============================================================================
 
+/** Look for a document's Lộ trình topics again (after the AI failed or
+ * found none), without processing the file again. */
+export async function retryDocumentTopics(id: string): Promise<ApiDocument> {
+  return httpClient.post<ApiDocument>(`/documents/${encodeURIComponent(id)}/topics/retry`, {});
+}
+
 export const documentApi = {
   list: listDocuments,
   upload: uploadDocument,
   download: downloadDocumentBlob,
   remove: removeDocument,
   reprocess: reprocessDocument,
+  retryTopics: retryDocumentTopics,
 };

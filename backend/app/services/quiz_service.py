@@ -3,7 +3,7 @@ import json
 import logging
 import random
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import List, Optional, Tuple
 from uuid import UUID
 
@@ -63,10 +63,14 @@ class QuizService:
     def get_quizzes_by_user(
         self, user_id: UUID, subject_id: Optional[UUID] = None,
         limit: int = 50, offset: int = 0, with_questions: bool = False,
+        since: Optional[datetime] = None,
     ) -> Tuple[List[Quiz], int]:
         """Get all quizzes for a user (`with_questions`: their questions
-        loaded in the same go, one extra query for all of them)."""
+        loaded in the same go, one extra query for all of them; `since`: only
+        those created after it)."""
         query = self.db.query(Quiz).filter(Quiz.user_id == user_id)
+        if since is not None:
+            query = query.filter(Quiz.created_at > since)
 
         if subject_id:
             query = query.filter(Quiz.subject_id == subject_id)
@@ -329,10 +333,12 @@ class QuizService:
 
     def get_quiz_results_by_user(
         self, user_id: UUID, quiz_id: Optional[UUID] = None,
-        limit: int = 50, offset: int = 0
+        limit: int = 50, offset: int = 0, since: Optional[datetime] = None,
     ) -> Tuple[List[QuizResult], int]:
-        """Get quiz history for a user."""
+        """Get quiz history for a user (`since`: only results after it)."""
         query = self.db.query(QuizResult).filter(QuizResult.user_id == user_id)
+        if since is not None:
+            query = query.filter(QuizResult.created_at > since)
 
         if quiz_id:
             query = query.filter(QuizResult.quiz_id == quiz_id)
@@ -662,11 +668,43 @@ def _spread_sample(chunks: List[dict], count: int) -> List[dict]:
 # every TOPIC_RETRY_SECONDS (a run that found nothing caches "[]" and is not
 # retried at all - see ensure_document_topics). When the AI account itself
 # cannot serve (no quota, bad key), no new run starts until the server
-# restarts: every one would fail the same way.
+# restarts or someone presses "Tìm lại chủ đề": every one would fail the same way.
 TOPIC_RETRY_SECONDS = 600
 _topic_running: set = set()
 _topic_started: dict = {}
 _topic_account_blocked: Optional[str] = None
+# Why the last run for a document failed, for the Lộ trình tab (kept in this
+# process only: after a restart the document is simply tried again).
+_topic_errors: dict = {}
+TOPIC_FAILED = "AI chưa tìm được chủ đề cho tài liệu này (lỗi tạm thời). Bạn bấm Tìm lại chủ đề nhé."
+
+
+def topic_state(document: Document) -> tuple:
+    """(status, error) of a document's topic list, for the Lộ trình tab:
+    "ready" (has topics), "empty" (the AI found none), "pending" (the document
+    is still processing, or its topics are being looked for) or "failed"
+    (with the reason - an AI account problem stops every run until retried)."""
+    if document.topics_json:
+        return ("ready", None) if json.loads(document.topics_json) else ("empty", None)
+    if document.status != DocumentStatus.READY or document.id in _topic_running:
+        return "pending", None
+    if document.id in _topic_errors:
+        return "failed", _topic_errors[document.id]
+    if _topic_account_blocked:
+        return "failed", _topic_account_blocked
+    return "pending", None
+
+
+def retry_topics(document: Document, user_id: UUID) -> None:
+    """The user asked to look for topics again ("Tìm lại chủ đề"): forget the
+    last failure, the waiting time and an AI-account stop (it may have been
+    topped up), and start a new run. A document whose AI found nothing gets
+    another try too."""
+    global _topic_account_blocked
+    _topic_errors.pop(document.id, None)
+    _topic_started.pop(document.id, None)
+    _topic_account_blocked = None
+    start_topic_backfill(document.id, user_id)
 
 
 def start_topic_backfill(document_id: UUID, user_id: UUID) -> None:
@@ -700,6 +738,7 @@ async def backfill_document_topics_in_background(document_id: UUID, user_id: UUI
         return
     _topic_running.add(document_id)
     _topic_started[document_id] = time.monotonic()
+    _topic_errors.pop(document_id, None)
     try:
         with SessionLocal() as s:
             doc = s.query(Document).filter(Document.id == document_id).first()
@@ -707,8 +746,10 @@ async def backfill_document_topics_in_background(document_id: UUID, user_id: UUI
                 await QuizService(s).ensure_document_topics(user_id, doc)
     except AIAccountError as exc:
         _topic_account_blocked = str(exc)
-        logger.error("Topic detection stopped until restart (AI account): %s - document %s", exc, document_id)
+        _topic_errors[document_id] = str(exc)
+        logger.error("Topic detection stopped until retried (AI account): %s - document %s", exc, document_id)
     except Exception:
+        _topic_errors[document_id] = TOPIC_FAILED
         logger.exception("Topic detection failed for document %s", document_id)
     finally:
         _topic_running.discard(document_id)

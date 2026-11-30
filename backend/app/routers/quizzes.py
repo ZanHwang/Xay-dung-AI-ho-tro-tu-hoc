@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
+from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 from app.database import get_db
@@ -12,7 +13,7 @@ from app.schemas.quiz import (
 )
 from app.services.quiz_service import QuizService
 from app.utils.security import get_current_user
-from app.models import User, Review
+from app.models import Quiz, User, Review
 import json
 
 router = APIRouter()
@@ -38,6 +39,14 @@ def _quiz_to_response(quiz, questions: Optional[list] = None) -> dict:
         "created_at": quiz.created_at,
         "total_questions": len(items) if items else None
     }
+
+
+def _naive_utc(moment: Optional[datetime]) -> Optional[datetime]:
+    """A `since` from the browser may carry a zone ("...Z"); the database
+    stores naive UTC."""
+    if moment is None or moment.tzinfo is None:
+        return moment
+    return moment.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def _last_correct(db: Session, user_id, question_ids) -> dict:
@@ -131,22 +140,32 @@ async def get_quizzes(
 async def get_quizzes_full(
     limit: int = Query(200, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    since: Optional[datetime] = Query(None, description="Only quizzes created after this (server time)"),
     current_user: User = Depends(get_current_user),
     service: QuizService = Depends(get_quiz_service)
 ):
     """
-    Every quiz of the user, with its questions - used by the frontend to
-    rebuild full quiz history (including retaking) on a device/browser that
-    doesn't have it in localStorage yet. Must be registered before
-    `/{quiz_id}` so "full" isn't parsed as a quiz id.
+    The user's quizzes with their questions - the frontend rebuilds quiz
+    history (including retaking) from it. With `since` (the `synced_at` of
+    the previous call), only the quizzes created after it, plus `quiz_ids`:
+    every quiz the user still has, so the browser drops deleted ones. Must be
+    registered before `/{quiz_id}` so "full" isn't parsed as a quiz id.
     """
+    synced_at = datetime.utcnow()
     # Questions come with the quizzes (selectinload) and the review outcomes
     # in one query for all of them: a few round trips whatever the count.
-    quizzes, total = service.get_quizzes_by_user(current_user.id, None, limit, offset, with_questions=True)
+    quizzes, total = service.get_quizzes_by_user(
+        current_user.id, None, limit, offset, with_questions=True, since=_naive_utc(since),
+    )
     last_correct = _last_correct(service.db, current_user.id, [q.id for quiz in quizzes for q in quiz.questions])
+    quiz_ids = None
+    if since is not None:
+        quiz_ids = [row[0] for row in service.db.query(Quiz.id).filter(Quiz.user_id == current_user.id)]
     return QuizWithQuestionsListResponse(
         total=total,
-        quizzes=[_quiz_with_questions_response(q, last_correct=last_correct) for q in quizzes]
+        quizzes=[_quiz_with_questions_response(q, last_correct=last_correct) for q in quizzes],
+        quiz_ids=quiz_ids,
+        synced_at=synced_at,
     )
 
 
@@ -225,21 +244,25 @@ async def submit_quiz(
 async def get_quiz_history(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    since: Optional[datetime] = Query(None, description="Only results after this (server time)"),
     current_user: User = Depends(get_current_user),
     service: QuizService = Depends(get_quiz_service)
 ):
     """
-    Get quiz history for the current user.
+    Get quiz history for the current user (`since`: only the results after
+    it - the `synced_at` of the previous call).
 
     Must be registered before `/{quiz_id}/results` so "history" isn't parsed
     as a quiz id (same reasoning as `/full` above).
     """
+    synced_at = datetime.utcnow()
     results, total = service.get_quiz_results_by_user(
-        current_user.id, None, limit, offset
+        current_user.id, None, limit, offset, since=_naive_utc(since),
     )
     return QuizResultListResponse(
         total=total,
-        results=[_result_to_response(r) for r in results]
+        results=[_result_to_response(r) for r in results],
+        synced_at=synced_at,
     )
 
 

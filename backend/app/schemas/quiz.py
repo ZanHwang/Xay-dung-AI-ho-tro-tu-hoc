@@ -70,6 +70,10 @@ class QuizListResponse(BaseModel):
 class QuizWithQuestionsListResponse(BaseModel):
     total: int
     quizzes: List[QuizWithQuestionsResponse]
+    # With `since`: every quiz id the user still has (to drop deleted ones
+    # from the browser) and the server time to send as the next `since`.
+    quiz_ids: Optional[List[UUID]] = None
+    synced_at: Optional[datetime] = None
 
 
 class QuizAnswer(BaseModel):
@@ -117,6 +121,7 @@ class QuizResultResponse(BaseModel):
 class QuizResultListResponse(BaseModel):
     total: int
     results: List[QuizResultResponse]
+    synced_at: Optional[datetime] = None
 
 
 class QuizGenerateResponse(BaseModel):

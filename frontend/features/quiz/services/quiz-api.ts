@@ -1,4 +1,5 @@
 import { httpClient } from "@/services/http-client";
+import { serverIso } from "@/lib/server-time";
 import {
   type Quiz,
   type QuizQuestion,
@@ -92,11 +93,17 @@ export const quizApi = {
    * returns a lightweight summary with no questions. Used to rebuild full
    * quiz history on a device/browser that doesn't have it locally yet.
    */
-  async listFull(): Promise<{ total: number; quizzes: Quiz[] }> {
-    const response: { total: number; quizzes: ApiQuizWithQuestions[] } = await httpClient.get("/quizzes/full?limit=200");
+  async listFull(since?: string): Promise<{ total: number; quizzes: Quiz[]; quizIds: string[] | null; syncedAt: string | null }> {
+    // With `since` (server time): only the quizzes created after it, plus
+    // every quiz id the account still has.
+    const query = since ? `&since=${encodeURIComponent(since)}` : "";
+    const response: { total: number; quizzes: ApiQuizWithQuestions[]; quiz_ids?: string[] | null; synced_at?: string | null } =
+      await httpClient.get(`/quizzes/full?limit=200${query}`);
     return {
       total: response.total,
       quizzes: response.quizzes.map((q) => mapQuiz(q, q.questions.map(mapQuizQuestion))),
+      quizIds: response.quiz_ids ?? null,
+      syncedAt: response.synced_at ? serverIso(response.synced_at) : null,
     };
   },
 
@@ -167,7 +174,7 @@ export const quizApi = {
    */
   async getResults(
     quizId?: string,
-    params?: { limit?: number; offset?: number }
+    params?: { limit?: number; offset?: number; since?: string }
   ): Promise<{ total: number; results: QuizResultResponse[] }> {
     let url: string;
 
@@ -180,6 +187,7 @@ export const quizApi = {
     const searchParams = new URLSearchParams();
     if (params?.limit) searchParams.set("limit", params.limit.toString());
     if (params?.offset) searchParams.set("offset", params.offset.toString());
+    if (params?.since) searchParams.set("since", params.since);
 
     const query = searchParams.toString();
     if (query) url += `?${query}`;

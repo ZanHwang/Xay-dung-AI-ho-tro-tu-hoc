@@ -39,6 +39,33 @@ type Snapshot = {
 };
 type StorageAccess = () => Pick<Storage, "getItem" | "setItem"> & { removeItem?: Storage["removeItem"] };
 
+/** Conversations whose messages are kept in the browser; the rest keep their
+ * title, dates and message count, and load their messages from the server
+ * when opened (the server holds every message). */
+export const KEPT_CONVERSATIONS = 20;
+
+/** What is written to localStorage: every conversation of the list, but the
+ * messages of only the `keep` most recently updated ones (and the open one).
+ * Keeps the store small (the browser allows ~5 MB) and keeps whole chat
+ * histories off shared computers. */
+export function persistedConversations(conversations: Conversation[], activeId: string | null, keep = KEPT_CONVERSATIONS): Conversation[] {
+  const recent = new Set(
+    [...conversations]
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, keep)
+      .map((item) => item.id),
+  );
+  return conversations.map((item) => recent.has(item.id) || item.id === activeId || item.messages.length === 0
+    ? item
+    : { ...item, messages: [], messageCount: Math.max(item.messageCount ?? 0, item.messages.length) });
+}
+
+/** Signing out: this account's saved conversations leave the browser. */
+export function clearSavedConversations(storage: Pick<Storage, "removeItem">, userId: string): void {
+  storage.removeItem(`${CONVERSATIONS_STORAGE_KEY}:${userId}`);
+  storage.removeItem(CONVERSATIONS_STORAGE_KEY);
+}
+
 // Scoped by account (userId) since v2 — before that, every account on the
 // same browser shared one unscoped key, leaking chat history between them.
 // `userId` is optional only so existing tests (which don't care about
@@ -54,7 +81,7 @@ export function createConversationStore(getStorage: StorageAccess, userId?: stri
   function save(next: Snapshot) {
     try {
       getStorage().setItem(key, JSON.stringify({
-        conversations: next.conversations, activeId: next.activeId,
+        conversations: persistedConversations(next.conversations, next.activeId), activeId: next.activeId,
       }));
       publish({ ...next, storageError: null });
     } catch {

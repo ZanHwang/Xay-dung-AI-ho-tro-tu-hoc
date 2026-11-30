@@ -51,3 +51,15 @@ class Document(Base):
     def topics(self) -> list:
         """Parsed `topics_json`, read by DocumentResponse (from_attributes)."""
         return json.loads(self.topics_json) if self.topics_json else []
+
+    @property
+    def topics_status(self) -> str:
+        """ready | empty | pending | failed - see quiz_service.topic_state."""
+        from app.services.quiz_service import topic_state  # services import models
+        return topic_state(self)[0]
+
+    @property
+    def topics_error(self):
+        """Why looking for topics failed (topics_status "failed"), else None."""
+        from app.services.quiz_service import topic_state
+        return topic_state(self)[1]

@@ -379,6 +379,78 @@ def test_an_ai_account_problem_stops_topic_retries(sessions, world, monkeypatch)
     assert quiz_module._topic_account_blocked and spawned == []
 
 
+def _topic_world(monkeypatch, factory):
+    """Fresh topic-detection state; background runs recorded, not started."""
+    spawned = []
+    monkeypatch.setattr(quiz_module, "_topic_running", set())
+    monkeypatch.setattr(quiz_module, "_topic_started", {})
+    monkeypatch.setattr(quiz_module, "_topic_errors", {})
+    monkeypatch.setattr(quiz_module, "_topic_account_blocked", None)
+    monkeypatch.setattr("app.database.SessionLocal", factory)
+    monkeypatch.setattr("app.utils.background.spawn", lambda coro: (spawned.append(coro), coro.close()))
+    return spawned
+
+
+def _doc_row(client, world, headers):
+    rows = client.get(f"/api/documents/?subject_id={world['subject']}", headers=headers).json()["documents"]
+    return next(row for row in rows if row["id"] == str(world["doc"]))
+
+
+def test_a_failed_topic_search_is_shown_and_can_be_retried(client, sessions, world, monkeypatch):
+    from app.utils.security import create_access_token
+    factory, _ = sessions
+    spawned = _topic_world(monkeypatch, factory)
+    headers = {"Authorization": "Bearer " + create_access_token({"sub": str(world["user"])})}
+
+    async def broken(self, user_id, document):
+        raise RuntimeError("mạng chập chờn")
+
+    monkeypatch.setattr(QuizService, "ensure_document_topics", broken)
+    run(quiz_module.backfill_document_topics_in_background(world["doc"], world["user"]))
+
+    row = _doc_row(client, world, headers)
+    assert (row["topics_status"], row["topics_error"]) == ("failed", quiz_module.TOPIC_FAILED)
+    assert spawned == []  # the list does not retry it again right away
+
+    retried = client.post(f"/api/documents/{world['doc']}/topics/retry", headers=headers)
+    assert retried.status_code == 200 and retried.json()["topics_status"] == "pending"
+    assert len(spawned) == 1
+
+
+def test_an_ai_account_stop_shows_its_reason_and_a_retry_lifts_it(client, sessions, world, monkeypatch):
+    from app.utils.security import create_access_token
+    factory, _ = sessions
+    spawned = _topic_world(monkeypatch, factory)
+    headers = {"Authorization": "Bearer " + create_access_token({"sub": str(world["user"])})}
+
+    async def no_quota(self, user_id, document):
+        raise AIAccountError("Tài khoản AI đã hết hạn mức")
+
+    monkeypatch.setattr(QuizService, "ensure_document_topics", no_quota)
+    run(quiz_module.backfill_document_topics_in_background(world["doc"], world["user"]))
+
+    row = _doc_row(client, world, headers)
+    assert (row["topics_status"], row["topics_error"]) == ("failed", "Tài khoản AI đã hết hạn mức")
+    client.post(f"/api/documents/{world['doc']}/topics/retry", headers=headers)
+    assert quiz_module._topic_account_blocked is None and len(spawned) == 1
+
+
+def test_a_document_with_no_topics_found_can_be_searched_again(client, sessions, world, monkeypatch):
+    from app.utils.security import create_access_token
+    factory, _ = sessions
+    spawned = _topic_world(monkeypatch, factory)
+    headers = {"Authorization": "Bearer " + create_access_token({"sub": str(world["user"])})}
+    with factory() as db:
+        db.get(Document, world["doc"]).topics_json = "[]"
+        db.commit()
+
+    assert _doc_row(client, world, headers)["topics_status"] == "empty"
+    assert client.post(f"/api/documents/{world['doc']}/topics/retry", headers=headers).json()["topics_status"] == "pending"
+    with factory() as db:
+        assert db.get(Document, world["doc"]).topics_json is None
+    assert len(spawned) == 1
+
+
 def test_reprocessing_a_document_drops_its_lessons(client, sessions, monkeypatch):
     from app.services.document_service import DocumentService
 
@@ -405,3 +477,33 @@ def test_reprocessing_a_document_drops_its_lessons(client, sessions, monkeypatch
     assert response.status_code in (200, 202), response.text
     with factory() as db:
         assert db.query(TopicLesson).filter(TopicLesson.document_id == doc_id).count() == 0
+
+
+def test_opening_the_app_again_downloads_only_new_quizzes_and_results(client, sessions, world):
+    from datetime import datetime, timedelta
+    from app.utils.security import create_access_token
+    factory, _ = sessions
+    headers = {"Authorization": "Bearer " + create_access_token({"sub": str(world["user"])})}
+    old_time = datetime.utcnow() - timedelta(days=2)
+    with factory() as db:
+        ids = {}
+        for name, at in (("cu", old_time), ("moi", datetime.utcnow())):
+            quiz = Quiz(user_id=world["user"], subject_id=world["subject"], title=name, created_at=at)
+            db.add(quiz)
+            db.flush()
+            question = QuizQuestion(quiz_id=quiz.id, question_text=f"Câu {name}?", options='["A", "B"]', correct_answer=0)
+            db.add(question)
+            db.flush()
+            db.add(QuizResult(user_id=world["user"], quiz_id=quiz.id, score=100, total_questions=1, correct_count=1, created_at=at))
+            ids[name] = str(quiz.id)
+        db.commit()
+
+    first = client.get("/api/quizzes/full", headers=headers).json()
+    assert {q["title"] for q in first["quizzes"]} == {"cu", "moi"} and first["quiz_ids"] is None and first["synced_at"]
+
+    since = (old_time + timedelta(days=1)).isoformat() + "Z"
+    later = client.get("/api/quizzes/full", headers=headers, params={"since": since}).json()
+    assert [q["title"] for q in later["quizzes"]] == ["moi"]
+    assert set(later["quiz_ids"]) == {ids["cu"], ids["moi"]}
+    results = client.get("/api/quizzes/history/results", headers=headers, params={"since": since}).json()
+    assert [r["quiz_id"] for r in results["results"]] == [ids["moi"]] and results["synced_at"]

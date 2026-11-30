@@ -315,6 +315,19 @@ export function useConversations(userId: string) {
     }
   }
 
+  /** Rename: shown at once and saved on the server (so every device, and
+   * the next sign-in, shows it); on failure the old title comes back. */
+  async function rename(id: string, title: string) {
+    const previous = store.getSnapshot().conversations.find((item) => item.id === id)?.title;
+    store.rename(id, title);
+    try {
+      await chatApi.updateConversation(id, title.trim().slice(0, 120));
+    } catch (err) {
+      if (previous) store.rename(id, previous);
+      throw err;
+    }
+  }
+
   async function remove(id: string) {
     store.remove(id);
 
@@ -327,7 +340,7 @@ export function useConversations(userId: string) {
   }
 
   return {
-    ...state, store, pending, errors, send, remove, loadMessages,
+    ...state, store, pending, errors, send, remove, rename, loadMessages,
     retry, statuses,
     /** Conversations whose last answer failed and can be sent again. */
     canRetry: (id: string) => retryable.includes(id),

@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from app.services.storage import storage
 from app.ai.figures import load_figure
 from app.ai.document_processor import render_page_png
-from app.services.quiz_service import start_topic_backfill
+from app.services.quiz_service import retry_topics, start_topic_backfill
 from app.utils.background import spawn
 from app.models.document import DocumentStatus
 from app.utils.security import get_current_user
@@ -237,4 +237,29 @@ async def reprocess_document(
     """
     document = service.reprocess_document(document_id, current_user.id)
     spawn(service.process_document(document.id, current_user.id))
+    return document
+
+
+@router.post("/{document_id}/topics/retry", response_model=DocumentResponse)
+async def retry_document_topics(
+    document_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    service: DocumentService = Depends(get_document_service),
+):
+    """Look for this document's Lộ trình topics again ("Tìm lại chủ đề"),
+    after the AI failed or found none - without processing the file again.
+    Runs in the background; the document reports topics_status "pending"
+    until it is done."""
+    document = service.get_document_by_id(document_id, current_user.id)
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tài liệu.")
+    if document.status != DocumentStatus.READY:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Tài liệu chưa xử lý xong.")
+    if document.topics:
+        return document  # it has topics already
+    if document.topics_json is not None:  # "[]": the AI found none last time
+        document.topics_json = None
+        db.commit()
+    retry_topics(document, current_user.id)
     return document

@@ -1,12 +1,12 @@
 import { httpClient } from "@/services/http-client";
 import type { ChatImage } from "../types";
 
-export const MAX_CHAT_IMAGES = 4;
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const allowed = new Set(["image/jpeg", "image/png", "image/webp"]);
 
+/** Each image's format and size (how many files a message takes is checked
+ * once, for images and documents together: chat-attachments.ts). */
 export function validateChatImages(files: File[]) {
-  if (files.length > MAX_CHAT_IMAGES) throw new Error("Mỗi tin nhắn tối đa 4 ảnh.");
   for (const file of files) {
     if (!allowed.has(file.type)) throw new Error(`Ảnh “${file.name}” cần có định dạng JPG, PNG hoặc WebP.`);
     if (!file.size || file.size > MAX_IMAGE_BYTES) throw new Error(`Ảnh “${file.name}” phải có dung lượng từ 1 byte đến 10 MB.`);

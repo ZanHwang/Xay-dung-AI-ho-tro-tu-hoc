@@ -15,8 +15,8 @@ test("mixed attachments support documents with missing browser MIME and enforce 
 
 test("chat attachments enforce count, format and size limits", () => {
   const photo = new File(["photo"], "exercise.jpg", { type: "image/jpeg" });
-  assert.doesNotThrow(() => validateChatImages([photo, photo, photo, photo]));
-  assert.throws(() => validateChatImages(Array(5).fill(photo)), /4 ảnh/);
+  assert.doesNotThrow(() => validateChatAttachments([photo, photo, photo, photo]));
+  assert.throws(() => validateChatAttachments(Array(5).fill(photo)), /4 tệp/);
   assert.throws(() => validateChatImages([new File(["svg"], "x.svg", { type: "image/svg+xml" })]), /JPG/);
   assert.throws(() => validateChatImages([new File([], "empty.png", { type: "image/png" })]), /10 MB/);
   assert.throws(() => validateChatImages([new File([new Uint8Array(MAX_IMAGE_BYTES + 1)], "large.png", { type: "image/png" })]), /10 MB/);
