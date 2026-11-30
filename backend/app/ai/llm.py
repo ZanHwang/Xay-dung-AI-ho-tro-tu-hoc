@@ -80,7 +80,7 @@ class OpenAIProvider:
 
     def _payload(self, prompt: str, kwargs: Dict[str, Any], stream: bool) -> Dict[str, Any]:
         payload = {
-            "model": self.model,
+            "model": kwargs.get("model") or self.model,
             # messages: full multi-turn list when LLMManager passes one
             # (proper OpenAI roles); else a single user message.
             "messages": kwargs.get("messages") or [{"role": "user", "content": prompt}],
@@ -336,122 +336,129 @@ Trả lời theo format JSON như sau:
             pass
         return None
 
-    async def verify_quiz_question(
+    async def verify_quiz_questions(
         self,
         subject: str,
         topic: Optional[str],
-        question: Dict[str, Any],
+        questions: List[Dict[str, Any]],
         context: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """AI critic: does this generated question actually belong to the
-        subject/topic, and is the marked answer correct?
-
-        Returns {"ok": bool, "reason": str}. A missing/unknown `ok` is
-        treated as NOT verified (fail-closed) so only confirmed questions
-        reach the shared bank.
-        """
-        scope = topic or subject
-        prompt = f"""Bạn là giám khảo câu hỏi. Kiểm tra câu hỏi sau thuộc đúng phạm vi "{scope}" (môn: {subject}) và đáp án được đánh dấu là ĐÚNG.
-{f"Nội dung tham khảo:\n{context}\n" if context else ""}
-Câu hỏi: {question.get('question_text')}
-Đáp án: {question.get('options')}
-Đáp án đúng (index): {question.get('correct_answer')}
-
-Trả lời JSON ngắn gọn: {{"ok": true|false, "reason": "lý do"}}
-Chỉ trả lời JSON, không kèm văn bản khác."""
-        response = await self._generate_or_empty(prompt)
-        verdict = self._parse_json_object(response) or {}
-        ok = bool(verdict.get("ok"))
-        reason = str(verdict.get("reason") or "").strip()
-        if not reason:
-            reason = "Đáp án chưa rõ ràng" if not ok else "Đúng phạm vi"
-        return {"ok": ok, "reason": reason}
-
-    async def suggest_topics(
-        self,
-        subject: str,
-        context: Optional[str] = None,
-        limit: int = 8,
-        existing_topics: Optional[List[str]] = None,
-    ) -> List[str]:
-        """Ask the LLM for the main topics covered in the provided document
-        context. Returns a list of topic names (may be empty).
-
-        `existing_topics`, when given, asks the model to skip anything that
-        means the same as one of them - even phrased differently (e.g.
-        "Entropy" vs "Entropy thông tin") - which a plain string-equality
-        dedupe downstream can't catch.
-        """
-        existing_block = ""
-        if existing_topics:
-            bullet_list = "\n".join(f"- {t}" for t in existing_topics)
-            existing_block = (
-                f"\n\nCác chủ đề đã có sẵn cho môn này (KHÔNG liệt kê lại, kể cả khi diễn đạt khác đi "
-                f"nhưng cùng một ý):\n{bullet_list}\n"
-            )
-        prompt = f"""Từ nội dung tài liệu của môn "{subject}" dưới đây, liệt kê tối đa {limit} chủ đề kiến thức chính MỚI được đề cập (rút gọn, đúng lĩnh vực, không trùng nhau).{existing_block}
-{context or "(không có nội dung)"}
-
-Trả lời JSON: {{"topics": ["chủ đề 1", "chủ đề 2", ...]}}
-Chỉ trả lời JSON. Nếu không có chủ đề nào thực sự mới, trả {{"topics": []}}."""
-        response = await self._generate_or_empty(prompt)
-        parsed = self._parse_json_object(response) or {}
-        topics = parsed.get("topics") or []
-        result: List[str] = []
-        for t in topics:
-            if isinstance(t, str) and t.strip():
-                result.append(t.strip())
-            if len(result) >= limit:
-                break
-        return result
-
-    async def order_topics(
-        self,
-        subject: str,
-        ordered: List[str],
-        new_topics: List[str],
-    ) -> List[str]:
-        """Merge `new_topics` into `ordered`, asking the LLM to place every
-        topic in a sensible learn-this-before-that sequence (used by Lộ
-        trình's real topic gating - see PathService.topic_progress).
-
-        Strictly validated: the result is only trusted if it contains EXACTLY
-        the same set of topics as `ordered | new_topics` (no dropped/added/
-        reworded entries). Any mismatch, or an unusable response, falls back
-        to the old behavior of just appending `new_topics` at the end - never
-        loses a topic.
-        """
-        fallback = ordered + [t for t in new_topics if t not in ordered]
-        if not new_topics:
-            return ordered
-        expected = set(ordered) | set(new_topics)
-
-        existing_block = (
-            "\n".join(f"{i+1}. {t}" for i, t in enumerate(ordered))
-            if ordered else "(chưa có chủ đề nào)"
+    ) -> List[Dict[str, Any]]:
+        """AI critic for a whole set at once (one call, the material sent
+        once): for each question, does it belong to the subject/topic and is
+        the marked answer right? Returns [{"ok": bool, "reason": str}] in the
+        same order. A question missing from the reply, or an unusable reply,
+        counts as NOT verified (fail-closed)."""
+        if not questions:
+            return []
+        listing = "\n\n".join(
+            f"Câu {i}: {q.get('question_text')}\n"
+            + "\n".join(f"  {chr(65 + j)}. {opt}" for j, opt in enumerate(q.get("options") or []))
+            + f"\n  Đáp án được đánh dấu đúng: {chr(65 + int(q.get('correct_answer') or 0))}"
+            for i, q in enumerate(questions, 1)
         )
-        new_block = "\n".join(f"- {t}" for t in new_topics)
-        prompt = f"""Môn học: "{subject}".
-Danh sách chủ đề đã có, ĐANG theo đúng thứ tự nên học trước-sau:
-{existing_block}
+        if topic:
+            scope_rule = (
+                f'(1) câu hỏi kiểm tra ĐÚNG chủ đề "{topic}" (môn {subject}) — câu chỉ thuộc môn hoặc thuộc chủ đề '
+                f"khác của môn (dù gần) thì KHÔNG đạt;"
+            )
+        else:
+            scope_rule = f'(1) câu hỏi thuộc môn "{subject}";'
+        prompt = f"""Bạn là giám khảo câu hỏi trắc nghiệm, chấm khắt khe. Với TỪNG câu dưới đây, kiểm tra độc lập:
+{scope_rule}
+(2) đáp án được đánh dấu là đúng, là đáp án DUY NHẤT đúng, và (khi có nội dung tham khảo) có căn cứ trong nội dung đó;
+(3) câu hỏi rõ ràng, không mơ hồ. Chỉ cần sai một điều kiện là KHÔNG đạt.
+{f"Nội dung tham khảo:{chr(10)}{context}{chr(10)}" if context else ""}
+{listing}
 
-Các chủ đề MỚI cần chèn thêm vào danh sách trên (giữ nguyên chữ, không viết lại):
-{new_block}
-
-Hãy trả về TOÀN BỘ danh sách (cả chủ đề cũ và mới), sắp xếp lại theo đúng thứ tự
-nên học trước - sau hợp lý nhất cho môn này (kiến thức nền trước, nâng cao sau).
-Giữ nguyên văn từng chủ đề (không đổi chữ, không bỏ sót, không thêm chủ đề khác).
-
-Trả lời JSON: {{"topics": ["chủ đề theo đúng thứ tự", ...]}}
+Trả lời JSON: {{"results": [{{"index": 1, "ok": true|false, "reason": "lý do ngắn"}}, ...]}} — đủ {len(questions)} câu, đúng thứ tự.
 Chỉ trả lời JSON."""
-        response = await self._generate_or_empty(prompt)
+        response = await self._generate_or_empty(
+            prompt, temperature=0.0, max_tokens=150 + 60 * len(questions), model=settings.quality_model,
+        )
         parsed = self._parse_json_object(response) or {}
-        topics = parsed.get("topics")
-        if not isinstance(topics, list):
-            return fallback
-        result = [t.strip() for t in topics if isinstance(t, str) and t.strip()]
-        if set(result) != expected or len(result) != len(expected):
-            return fallback
+        by_index: Dict[int, Dict[str, Any]] = {}
+        for item in parsed.get("results") or []:
+            if isinstance(item, dict) and isinstance(item.get("index"), int):
+                by_index[item["index"]] = item
+        out = []
+        for i in range(1, len(questions) + 1):
+            item = by_index.get(i) or {}
+            ok = item.get("ok") is True
+            reason = str(item.get("reason") or "").strip() or ("Đúng phạm vi" if ok else "Chưa kiểm được")
+            out.append({"ok": ok, "reason": reason})
+        return out
+
+    async def list_topics(self, subject: str, text: str, part: int = 1, parts: int = 1) -> List[str]:
+        """The knowledge topics that one part of a document actually covers,
+        in the order they appear. No fixed number: each topic is one study
+        session and one quiz's worth of material."""
+        where = f" (phần {part}/{parts} của tài liệu)" if parts > 1 else ""
+        prompt = f"""Đây là nội dung một tài liệu của môn "{subject}"{where}.
+Liệt kê các CHỦ ĐỀ KIẾN THỨC mà nội dung này thực sự trình bày, theo thứ tự xuất hiện.
+- Mỗi chủ đề là một phần kiến thức đủ cho một buổi học và một bài quiz khoảng 10-20 câu:
+  không quá vụn (một định nghĩa lẻ), không quá rộng (cả tài liệu). Thước đo cỡ (không phải số
+  bắt buộc): một chủ đề thường ứng với khoảng 2-4 trang nội dung; mỗi nhóm kiến thức có nội dung
+  riêng (ví dụ từng nhóm chất, từng kỹ thuật, từng loại) là một chủ đề riêng.
+- Chỉ liệt kê chủ đề có nội dung thật trong tài liệu; KHÔNG thêm cho đủ số, KHÔNG gộp cho bớt số.
+- Bỏ phần không phải kiến thức (mục lục, lời nói đầu, thông tin hành chính).
+- Tên chủ đề ngắn gọn, đúng thuật ngữ trong tài liệu.
+
+{text}
+
+Trả lời JSON: {{"topics": ["chủ đề 1", "chủ đề 2", ...]}}. Chỉ trả lời JSON."""
+        response = await self.generate(prompt, temperature=0.2, max_tokens=2000)
+        return self._topic_list(response)
+
+    async def merge_topics(self, subject: str, parts: List[List[str]], pages: Optional[int] = None) -> List[str]:
+        """The final topic list of a document, from the per-part lists (one
+        list for a short document): duplicates and near-duplicates become one
+        topic, umbrella titles and crumbs are folded into real study units,
+        and the list is put in learn-this-before-that order. No fixed count:
+        `pages` only gives the model a yardstick for how big a topic is."""
+        size_hint = (
+            f"\n- Tài liệu dài khoảng {pages} trang. Thước đo cỡ (không phải số bắt buộc): một chủ đề thường "
+            f"ứng với khoảng 2-4 trang nội dung."
+            if pages else ""
+        )
+        listing = "\n\n".join(
+            (f"Phần {i}:\n" if len(parts) > 1 else "") + "\n".join(f"- {t}" for t in topics)
+            for i, topics in enumerate(parts, 1) if topics
+        )
+        prompt = f"""Môn "{subject}". Đây là các chủ đề tìm được khi đọc một tài liệu{" theo từng phần, theo thứ tự trang" if len(parts) > 1 else ""}:
+
+{listing}
+
+Biên tập thành danh sách CHỦ ĐỀ HỌC cuối cùng cho Lộ trình của tài liệu này:
+- Gộp các chủ đề trùng hoặc gần trùng ý (cùng nội dung, khác cách gọi; hoặc một cái là phần nhỏ của cái kia) thành MỘT, đặt tên thống nhất.
+- Bỏ chủ đề "bao trùm" (tên chung của cả tài liệu, phần giới thiệu tổng quan); nội dung thật của nó đã nằm trong các chủ đề khác.
+- Chủ đề quá vụn (một ví dụ, một định nghĩa lẻ) thì gộp vào chủ đề chứa nó.
+- Mỗi chủ đề cuối cùng phải đủ cho một buổi học và một bài quiz 10-20 câu. Không thêm chủ đề mới; không bỏ phần kiến thức nào.
+- Mỗi nhóm kiến thức có nội dung riêng (ví dụ từng nhóm chất, từng kỹ thuật, từng loại) giữ là một chủ đề riêng — KHÔNG dồn nhiều nhóm như vậy vào một chủ đề.{size_hint}
+- Số chủ đề là bao nhiêu thì bấy nhiêu, theo đúng nội dung — không cố cho đủ, không cố cho ít.
+- Sắp theo thứ tự nên học trước - sau (kiến thức nền trước; thường gần thứ tự trong tài liệu).
+
+Trả lời JSON: {{"topics": ["chủ đề theo thứ tự", ...]}}. Chỉ trả lời JSON."""
+        response = await self.generate(prompt, temperature=0.2, max_tokens=3000, model=settings.quality_model)
+        merged = self._topic_list(response)
+        if merged:
+            return merged
+        # Unusable reply: keep every part's topics in page order, exact duplicates removed.
+        seen, flat = set(), []
+        for topics in parts:
+            for t in topics:
+                if t.lower() not in seen:
+                    seen.add(t.lower())
+                    flat.append(t)
+        return flat
+
+    def _topic_list(self, response: str) -> List[str]:
+        parsed = self._parse_json_object(response) or {}
+        result: List[str] = []
+        seen = set()
+        for t in parsed.get("topics") or []:
+            if isinstance(t, str) and t.strip() and t.strip().lower() not in seen:
+                seen.add(t.strip().lower())
+                result.append(t.strip()[:200])
         return result
 
     async def summarize_topic(self, subject: str, topic: str, context: Optional[str] = None) -> str:

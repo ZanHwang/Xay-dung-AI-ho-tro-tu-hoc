@@ -9,12 +9,14 @@ class ProgressService:
     def __init__(self, db: Session):
         self.db = db
 
-    def _question_counts(self):
-        """quiz_id -> number of questions the quiz has. A result that covers
-        fewer questions is a due-review / retry-wrong session, not the whole
-        quiz."""
+    def _question_counts(self, user_id: UUID):
+        """quiz_id -> number of questions the quiz has, for this user's
+        quizzes only. A result that covers fewer questions is a due-review /
+        retry-wrong session, not the whole quiz."""
         return (
             self.db.query(QuizQuestion.quiz_id, func.count(QuizQuestion.id).label("n"))
+            .join(Quiz, Quiz.id == QuizQuestion.quiz_id)
+            .filter(Quiz.user_id == user_id)
             .group_by(QuizQuestion.quiz_id)
             .subquery()
         )
@@ -65,7 +67,7 @@ class ProgressService:
         # or retry-wrong session answers just a few of a quiz's questions and
         # would otherwise count as a whole quiz (and skew the average).
         # Questions answered still counts every attempt.
-        question_counts = self._question_counts()
+        question_counts = self._question_counts(user_id)
         is_full = QuizResult.total_questions >= question_counts.c.n
         totals = (
             self.db.query(
@@ -113,7 +115,7 @@ class ProgressService:
     ) -> Tuple[int, List[dict]]:
         """Every submission of the user, newest first, optionally of one
         subject - the "Sổ điểm" page."""
-        query = self._result_rows(user_id, self._question_counts())
+        query = self._result_rows(user_id, self._question_counts(user_id))
         if subject_id:
             query = query.filter(Quiz.subject_id == subject_id)
         total = query.count()

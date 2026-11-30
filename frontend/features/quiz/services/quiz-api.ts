@@ -10,7 +10,6 @@ import {
   type QuizSubmit,
   type QuizResultResponse,
   type QuizResultListResponse,
-  type QuizCreateRequest,
 } from "../types";
 
 // =============================================================================
@@ -106,22 +105,6 @@ export const quizApi = {
    */
   async get(id: string): Promise<Quiz> {
     const api: ApiQuizWithQuestions = await httpClient.get(`/quizzes/${id}`);
-    return mapQuiz(api, api.questions.map(mapQuizQuestion));
-  },
-
-  /**
-   * Create a new quiz (AI-generated questions)
-   */
-  async create(data: QuizCreateRequest): Promise<Quiz> {
-    const payload = {
-      subject_id: data.subject_id,
-      document_id: data.document_id ?? null,
-      document_ids: data.document_ids ?? null,
-      num_questions: data.num_questions ?? 10,
-      difficulty: data.difficulty ?? "medium",
-    };
-
-    const api: ApiQuizWithQuestions = await httpClient.post("/quizzes/", payload);
     return mapQuiz(api, api.questions.map(mapQuizQuestion));
   },
 
@@ -229,30 +212,6 @@ export const quizApi = {
     };
     const api: ApiQuizWithQuestions = await httpClient.post("/quizzes/create-next", payload);
     return mapQuiz(api, api.questions.map(mapQuizQuestion));
-  },
-
-  /**
-   * AI-suggested topics for a subject, derived from its READY documents.
-   */
-  async getSuggestedTopics(subjectId: string): Promise<string[]> {
-    const response: { subject_id: string; topics: string[] } = await httpClient.get(
-      `/quizzes/suggested-topics/?subject_id=${encodeURIComponent(subjectId)}`
-    );
-    return response.topics ?? [];
-  },
-
-  /**
-   * Custom topics ("Chủ đề khác…") proven valid before - at least one
-   * AI-verified question already exists for them in this subject's shared
-   * bank (shared by subject NAME across users, same as the rest of the
-   * bank). Independent of Lộ trình, which needs topics tied to one specific
-   * document - this list is subject-wide and not tied to any document.
-   */
-  async getKnownTopics(subjectId: string): Promise<string[]> {
-    const response: { subject_id: string; topics: string[] } = await httpClient.get(
-      `/quizzes/known-topics/?subject_id=${encodeURIComponent(subjectId)}`
-    );
-    return response.topics ?? [];
   },
 
   /**

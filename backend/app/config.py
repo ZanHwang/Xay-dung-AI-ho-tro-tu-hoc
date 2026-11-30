@@ -32,6 +32,11 @@ class Settings(BaseSettings):
     # LLM
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"
+    # Steps where a weak judge costs more than it saves: checking a quiz's
+    # questions (one call per quiz round) and editing a document's topic
+    # list (once per document). gpt-4o-mini let wrong answers through and
+    # left duplicate topics in measurements.
+    quality_model: str = "gpt-4o"
     # Vision model (OCR of scanned pages, figure captions, and query-time
     # figure inspection). Must support images - gpt-4o-mini does, and it is
     # the cheapest vision-capable model in the GPT-4o family.

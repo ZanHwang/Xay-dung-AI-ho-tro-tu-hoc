@@ -17,7 +17,7 @@ class Quiz(Base):
     __tablename__ = "quizzes"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     # Nullable: a review quiz ("Ôn câu đến hạn") can pull due questions from
     # several subjects at once, so it isn't scoped to just one.
     subject_id = Column(UUID(as_uuid=True), ForeignKey("subjects.id", ondelete="CASCADE"), nullable=True)
@@ -47,18 +47,13 @@ class QuizQuestion(Base):
     __tablename__ = "quiz_questions"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    quiz_id = Column(UUID(as_uuid=True), ForeignKey("quizzes.id", ondelete="CASCADE"), nullable=False)
+    quiz_id = Column(UUID(as_uuid=True), ForeignKey("quizzes.id", ondelete="CASCADE"), nullable=False, index=True)
     question_text = Column(Text, nullable=False)
     options = Column(Text, nullable=False)  # JSON array of options
     correct_answer = Column(Integer, nullable=False)  # Index of correct option
     explanation = Column(Text, nullable=True)
-    # This question's own topic (one of the subject's suggested_topics, or
-    # NULL). Copied from the SharedQuizQuestion it came from, or AI-classified
-    # for freshly-generated "Tổng hợp" (all-knowledge) questions - see
-    # QuizService.create_next_quiz. Lets per-question wrong answers (and the
-    # existing Review spaced-repetition schedule) be attributed to a topic
-    # even inside a mixed-topic quiz, unlike Quiz.topic which is only set for
-    # single-topic quizzes.
+    # This question's own topic: the quiz's topic, or NULL for a "Tổng hợp"
+    # quiz (see QuizService.create_next_quiz).
     topic = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 

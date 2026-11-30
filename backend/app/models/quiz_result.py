@@ -10,8 +10,10 @@ class QuizResult(Base):
     __tablename__ = "quiz_results"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    quiz_id = Column(UUID(as_uuid=True), ForeignKey("quizzes.id", ondelete="CASCADE"), nullable=False)
+    # Indexed: lists and progress filter by these (Postgres does not index
+    # foreign keys on its own).
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    quiz_id = Column(UUID(as_uuid=True), ForeignKey("quizzes.id", ondelete="CASCADE"), nullable=False, index=True)
     score = Column(Float, nullable=False)  # Percentage 0-100
     total_questions = Column(Integer, nullable=False)
     correct_count = Column(Integer, nullable=False)

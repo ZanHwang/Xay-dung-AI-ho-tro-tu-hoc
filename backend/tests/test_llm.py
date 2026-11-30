@@ -161,10 +161,18 @@ def test_helpers_keep_their_old_fallbacks_when_ai_fails(server):
     manager = LLMManager()
 
     assert asyncio.run(manager.generate_quiz("Chủ đề", 3, "medium")) == []
-    assert asyncio.run(manager.verify_quiz_question("Môn", None, {"question_text": "?"}))["ok"] is False
-    assert asyncio.run(manager.suggest_topics("Môn", "nội dung")) == []
-    assert asyncio.run(manager.order_topics("Môn", ["A"], ["B"])) == ["A", "B"]
+    verdicts = asyncio.run(manager.verify_quiz_questions("Môn", None, [{"question_text": "?", "options": ["a", "b"]}]))
+    assert verdicts == [{"ok": False, "reason": "Chưa kiểm được"}]  # fail-closed
     assert asyncio.run(manager.grade_essay("Đề", "{}", "Bài")) is None
+
+
+def test_topic_detection_reports_ai_failure_instead_of_guessing(server):
+    """Topic detection raises (the background task logs it and tries again
+    later) rather than caching an empty topic list for a document."""
+    server["replies"] = [(500, {})]
+
+    with pytest.raises(AIUnavailableError):
+        asyncio.run(LLMManager().list_topics("Môn", "nội dung"))
 
 
 def test_lesson_summary_raises_instead_of_saving_a_fake_text(server):

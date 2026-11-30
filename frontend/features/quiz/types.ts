@@ -147,11 +147,3 @@ export interface QuizResultListResponse {
   total: number;
   results: QuizResultResponse[];
 }
-
-export interface QuizCreateRequest {
-  subject_id: string;
-  document_id?: string;
-  document_ids?: string[];
-  num_questions?: number;
-  difficulty?: QuizDifficulty;
-}

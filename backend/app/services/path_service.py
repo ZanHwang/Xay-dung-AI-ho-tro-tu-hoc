@@ -34,6 +34,9 @@ from app.config import settings
 
 # A topic is "done" once the best score on a quiz scoped to it reaches this.
 COMPLETION_THRESHOLD = 0.70
+# Lộ trình practice size: (at most this many relevant chunks, questions).
+# Never fewer than 10 questions (owner's rule), at most 20.
+PRACTICE_SIZES = [(10, 10), (20, 15), (10**9, 20)]
 
 
 def _topic_states(topics: List[str], attempts) -> List[dict]:
@@ -113,6 +116,12 @@ class PathService:
             .all()
         )
 
+        with_topics = [doc for doc in documents if doc.topics_json and json.loads(doc.topics_json)]
+        attempts: dict = {}
+        # One query for every document's attempts (not one per document).
+        for row in self._full_attempts(user_id, [doc.id for doc in with_topics]) if with_topics else []:
+            attempts.setdefault(row.document_id, []).append(row)
+
         groups: List[dict] = []
         for doc in documents:
             # Fast path only - never await the RAG+LLM round trip here (this
@@ -128,7 +137,7 @@ class PathService:
             if not topics:
                 continue
 
-            states = _topic_states(topics, self._full_attempts(user_id, [doc.id]))
+            states = _topic_states(topics, attempts.get(doc.id, []))
             groups.append({"document_id": doc.id, "document_name": doc.filename, "topics": states})
         return groups
 
@@ -137,8 +146,11 @@ class PathService:
         / retry-wrong session submits just a few of the quiz's questions (see
         QuizSubmit.question_ids), and e.g. 1/1 right must not count as "100%,
         topic done"."""
+        # Question count of each of this user's quizzes only.
         question_counts = (
             self.db.query(QuizQuestion.quiz_id, func.count(QuizQuestion.id).label("n"))
+            .join(Quiz, Quiz.id == QuizQuestion.quiz_id)
+            .filter(Quiz.user_id == user_id)
             .group_by(QuizQuestion.quiz_id)
             .subquery()
         )
@@ -267,8 +279,21 @@ class PathService:
             )
         return await quiz_service.create_next_quiz(
             user_id, subject_id, topic=topic, document_id=document_id, all_knowledge=False,
-            num_questions=8, difficulty="medium",
+            num_questions=await self.practice_question_count(user_id, document_id, topic),
+            difficulty="medium",
         )
+
+    async def practice_question_count(self, user_id: UUID, document_id: UUID, topic: str) -> int:
+        """How many questions a Lộ trình practice quiz gets: by how much of
+        the document is about the topic (chunks of ~500 characters, 4-5 a
+        page, scoring at least the usual relevance cutoff). At least 10."""
+        results = await RAGPipeline().search_documents(
+            topic, user_id, [document_id], limit=30, score_threshold=settings.rag_score_threshold,
+        )
+        for most, count in PRACTICE_SIZES:
+            if len(results) <= most:
+                return count
+        return PRACTICE_SIZES[-1][1]
 
     async def get_or_create_lesson(self, subject_id: UUID, user_id: UUID, document_id: UUID, topic: str) -> TopicLesson:
         """Cached "Học" content for one (document, topic) pair: an AI summary

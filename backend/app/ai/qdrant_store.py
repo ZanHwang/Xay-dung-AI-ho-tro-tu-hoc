@@ -202,6 +202,39 @@ class QdrantStore:
             )
         return results
 
+    async def document_chunks(self, user_id: UUID, document_id: UUID) -> List[Dict[str, Any]]:
+        """Every stored chunk of one document, in document order
+        (chunk_index) - for reading a whole document (topic detection, quizzes
+        that cover all of it) rather than the few chunks nearest a query."""
+        conditions = models.Filter(must=[
+            models.FieldCondition(key="user_id", match=models.MatchValue(value=str(user_id))),
+            models.FieldCondition(key="document_id", match=models.MatchValue(value=str(document_id))),
+        ])
+        chunks: List[Dict[str, Any]] = []
+        offset = None
+        while True:
+            points, offset = await self._with_collection(lambda offset=offset: self.client.scroll(
+                collection_name=self.collection,
+                scroll_filter=conditions,
+                limit=256,
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            ))
+            for point in points:
+                payload = point.payload or {}
+                chunks.append({
+                    "id": str(point.id),
+                    "document_id": payload.get("document_id"),
+                    "document_name": payload.get("document_name"),
+                    "chunk_index": payload.get("chunk_index") or 0,
+                    "content": payload.get("content", ""),
+                })
+            if offset is None:
+                break
+        chunks.sort(key=lambda chunk: chunk["chunk_index"])
+        return chunks
+
     async def delete_document(self, document_id: UUID, user_id: UUID) -> None:
         """Remove all chunks belonging to a document - called on document
         delete, and before re-embedding (process_document) so a re-run never

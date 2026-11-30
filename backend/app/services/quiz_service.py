@@ -1,17 +1,37 @@
+import asyncio
 import json
+import logging
+import random
+import re
+from datetime import timedelta
 from typing import List, Optional, Tuple
 from uuid import UUID
-from datetime import datetime, timedelta
-from sqlalchemy.orm import Session
-from sqlalchemy import desc
-from app.models import Quiz, QuizQuestion, QuizResult, QuizAnswer, Subject, Document, DocumentStatus, SharedQuizQuestion, Review
-from app.schemas.quiz import QuizCreate, QuizSubmit
-from app.ai.llm import llm_manager
-from app.ai.rag import RAGPipeline
-from app.utils.subject_key import subject_key_for
-from app.utils.dates import now_hcm
+
 from fastapi import HTTPException, status
-import random
+from sqlalchemy import desc
+from sqlalchemy.orm import Session, selectinload
+
+from app.ai.errors import AIAccountError
+from app.ai.llm import llm_manager
+from app.ai.qdrant_store import qdrant_store
+from app.ai.rag import RAGPipeline
+from app.models import Quiz, QuizAnswer, QuizDifficulty, QuizQuestion, QuizResult, Subject, Document, DocumentStatus, Review
+from app.schemas.quiz import QuizSubmit
+from app.utils.dates import now_hcm
+
+logger = logging.getLogger(__name__)
+
+# Material for one quiz on a topic: this many best-matching chunks (~500
+# characters each, 4-5 per page).
+TOPIC_CONTEXT_CHUNKS = 12
+# "Tổng hợp": runs of this many consecutive chunks, spread over the material.
+SPREAD_RUN = 3
+# Topic detection reads a whole document in parts of at most this many
+# characters, this many parts at a time; the list is capped only as a
+# guard against a runaway reply.
+TOPIC_PART_CHARS = 40000
+TOPIC_PARALLEL = 4
+TOPIC_SAFETY_CAP = 60
 
 # Spaced-repetition ladder (one scale shared by both outcomes): a correct
 # answer advances one stage; a wrong answer at ANY stage drops back to stage 0.
@@ -42,15 +62,18 @@ class QuizService:
 
     def get_quizzes_by_user(
         self, user_id: UUID, subject_id: Optional[UUID] = None,
-        limit: int = 50, offset: int = 0
+        limit: int = 50, offset: int = 0, with_questions: bool = False,
     ) -> Tuple[List[Quiz], int]:
-        """Get all quizzes for a user."""
+        """Get all quizzes for a user (`with_questions`: their questions
+        loaded in the same go, one extra query for all of them)."""
         query = self.db.query(Quiz).filter(Quiz.user_id == user_id)
 
         if subject_id:
             query = query.filter(Quiz.subject_id == subject_id)
 
         total = query.count()
+        if with_questions:
+            query = query.options(selectinload(Quiz.questions))
         quizzes = query.order_by(desc(Quiz.created_at)).offset(offset).limit(limit).all()
         return quizzes, total
 
@@ -82,163 +105,6 @@ class QuizService:
         self.db.commit()
         self.db.refresh(quiz)
         return quiz
-
-    async def create_quiz(self, user_id: UUID, data: QuizCreate) -> Quiz:
-        """Create a new quiz with AI-generated questions.
-
-        BƯỚC 6 (QUIZ từ file, có RAG):
-        - source 'document': questions are generated from RAG chunks of the
-          selected documents (data.document_ids, or data.document_id).
-        - source 'subject': questions are generated from all READY documents
-          of the subject.
-        - No document: fall back to topic/subject knowledge.
-        """
-        # Verify subject ownership
-        self._verify_subject_ownership(data.subject_id, user_id)
-
-        # Determine which documents to pull RAG context from
-        document_ids: Optional[List[UUID]] = None
-        if data.document_ids:
-            document_ids = list(data.document_ids)
-        elif data.document_id:
-            document_ids = [data.document_id]
-
-        source: str = "llm"
-        context = ""
-        if document_ids:
-            context = await self._build_rag_context(user_id, document_ids, data.difficulty)
-            source = "document"
-
-        # Create quiz
-        quiz = Quiz(
-            user_id=user_id,
-            subject_id=data.subject_id,
-            document_id=data.document_id,
-            title=f"Quiz - {datetime.utcnow().strftime('%Y-%m-%d %H:%M')}",
-            difficulty=data.difficulty,
-            source=source,
-        )
-        self.db.add(quiz)
-        self.db.commit()
-        self.db.refresh(quiz)
-
-        await self._generate_quiz_questions(
-            quiz_id=quiz.id,
-            user_id=user_id,
-            subject_id=data.subject_id,
-            num_questions=data.num_questions,
-            difficulty=data.difficulty,
-            context=context,
-        )
-
-        return quiz
-
-    async def _build_rag_context(
-        self,
-        user_id: UUID,
-        document_ids: List[UUID],
-        difficulty,
-    ) -> str:
-        """Retrieve document chunks via the RAG pipeline for quiz generation.
-
-        Returns a combined context string. Raises 404 when no content is found
-        so the frontend can show a clear error instead of a silent quiz.
-        """
-        rag = RAGPipeline()
-        # Broad query so retrieval pulls the most representative chunks of
-        # each selected document.
-        query = "kiến thức chính của tài liệu, khái niệm, định nghĩa, công thức, ví dụ"
-
-        results = await rag.search_documents(
-            query=query,
-            user_id=user_id,
-            document_ids=document_ids,
-            limit=15,
-        )
-        if not results:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Không tìm thấy nội dung trong tài liệu đã chọn. Hãy kiểm tra tài liệu đã được xử lý (Ready) chưa."
-            )
-        return rag.build_context(query, results)
-
-    async def _generate_quiz_questions(
-        self,
-        quiz_id: UUID,
-        user_id: UUID,
-        subject_id: UUID,
-        num_questions: int,
-        difficulty,
-        context: str = "",
-    ):
-        """Generate quiz questions with AI (BƯỚC 6).
-
-        If RAG context is provided, questions are grounded in the document
-        content. Otherwise the LLM uses its own knowledge about the subject.
-        """
-        # Get subject name for context
-        subject = self.db.query(Subject).filter(Subject.id == subject_id).first()
-        topic_name = subject.name if subject else "kiến thức"
-
-        questions = await llm_manager.generate_quiz(
-            topic=topic_name,
-            num_questions=num_questions,
-            difficulty=difficulty.value if difficulty else "medium",
-            context=context,
-        )
-
-        # If AI returned nothing (LLM failure), fall back to placeholders so
-        # the quiz is still usable, but flag it clearly.
-        if not questions:
-            await self._generate_placeholder_questions(quiz_id, num_questions)
-            return
-
-        letters = ["A", "B", "C", "D"]
-        for q in questions:
-            if not isinstance(q, dict):
-                continue
-            question_text = (q.get("question_text") or "").strip()
-            options = q.get("options") or []
-            if not question_text or len(options) < 2:
-                continue
-            # Normalize correct_answer: may be an index or a letter
-            raw_correct = q.get("correct_answer", 0)
-            if isinstance(raw_correct, str) and raw_correct.strip().upper() in letters:
-                correct_index = letters.index(raw_correct.strip().upper())
-            elif isinstance(raw_correct, int) and 0 <= raw_correct < len(options):
-                correct_index = raw_correct
-            else:
-                correct_index = 0
-
-            question = QuizQuestion(
-                quiz_id=quiz_id,
-                question_text=question_text,
-                options=json.dumps(options[:4]),
-                correct_answer=correct_index,
-                explanation=(q.get("explanation") or "").strip() or None,
-            )
-            self.db.add(question)
-        self.db.commit()
-
-    async def _generate_placeholder_questions(
-        self, quiz_id: UUID, num_questions: int
-    ):
-        """Generate placeholder questions. Replace with AI generation."""
-        for i in range(num_questions):
-            question = QuizQuestion(
-                quiz_id=quiz_id,
-                question_text=f"Câu hỏi mẫu {i + 1}: Đây là câu hỏi placeholder. Cần tích hợp AI để tạo câu hỏi thực sự.",
-                options=json.dumps([
-                    "Đáp án A",
-                    "Đáp án B",
-                    "Đáp án C",
-                    "Đáp án D"
-                ]),
-                correct_answer=0,
-                explanation="Đây là giải thích placeholder."
-            )
-            self.db.add(question)
-        self.db.commit()
 
     def submit_quiz(
         self, quiz_id: UUID, user_id: UUID, data: QuizSubmit
@@ -472,7 +338,12 @@ class QuizService:
             query = query.filter(QuizResult.quiz_id == quiz_id)
 
         total = query.count()
-        results = query.order_by(desc(QuizResult.created_at)).offset(offset).limit(limit).all()
+        # Each result's answers and their questions in two extra queries for
+        # the whole page, instead of one per result and one per answer.
+        results = (
+            query.options(selectinload(QuizResult.answers).selectinload(QuizAnswer.question))
+            .order_by(desc(QuizResult.created_at)).offset(offset).limit(limit).all()
+        )
         return results, total
 
     # ------------------------------------------------------------------
@@ -504,115 +375,47 @@ class QuizService:
         return result.quiz, wrong_questions
 
     # ------------------------------------------------------------------
-    # Simple subject-scoped quiz: shared bank + verified AI + dedup
+    # Quiz creation: AI questions from the learner's OWN documents, checked
+    # by the AI, never repeating the learner's recent questions.
     # ------------------------------------------------------------------
 
-    def _subject_key(self, subject: Subject) -> str:
-        return subject_key_for(subject.name)
+    def _ready_document_ids(self, user_id: UUID, subject_id: UUID) -> List[UUID]:
+        return [
+            row[0]
+            for row in self.db.query(Document.id).filter(
+                Document.user_id == user_id,
+                Document.subject_id == subject_id,
+                Document.status == DocumentStatus.READY,
+            ).all()
+        ]
 
-    def list_shared_bank(
-        self,
-        subject_key: str,
-        topic: Optional[str] = None,
-        exclude_texts: Optional[List[str]] = None,
-        limit: int = 50,
-    ) -> List[SharedQuizQuestion]:
-        """Questions available in the shared bank for a subject key, filtered
-        by topic and by the texts to exclude (recently-used questions)."""
-        query = self.db.query(SharedQuizQuestion).filter(
-            SharedQuizQuestion.subject_key == subject_key
-        )
-        if topic:
-            query = query.filter(SharedQuizQuestion.topic == topic)
-        if exclude_texts:
-            query = query.filter(~SharedQuizQuestion.question_text.in_(exclude_texts))
-        return query.limit(limit).all()
-
-    def get_known_topics(self, subject_id: UUID, user_id: UUID) -> List[str]:
-        """Custom topics ("Chủ đề khác…") that have actually produced at
-        least one AI-verified quiz question before, for this subject's shared
-        bank (see subject_key_for - shared by subject NAME across users, same
-        as the rest of the bank). Offered as quick picks for next time instead
-        of retyping, since the topic is proven valid. Independent of Lộ
-        trình, which needs topics tied to one specific document - this list
-        is subject-wide and not tied to any document."""
-        subject = self._verify_subject_ownership(subject_id, user_id)
-        skey = self._subject_key(subject)
-        rows = (
-            self.db.query(SharedQuizQuestion.topic)
-            .filter(SharedQuizQuestion.subject_key == skey, SharedQuizQuestion.topic.isnot(None))
-            .distinct()
-            .all()
-        )
-        return sorted({row[0] for row in rows})
-
-    async def suggest_topics_for_subject(
+    async def _quiz_context(
         self,
         user_id: UUID,
-        subject_id: UUID,
-        document_ids: Optional[List[UUID]] = None,
-        existing_topics: Optional[List[str]] = None,
-    ) -> List[str]:
-        """Ask the AI to detect the main topics covered by `document_ids`
-        (RAG context), or by every READY document of the subject when
-        `document_ids` is omitted, so the user can pick one to quiz on.
-        `existing_topics`, when given, is forwarded so the model skips
-        anything already covered (see llm_manager.suggest_topics)."""
-        subject = self._verify_subject_ownership(subject_id, user_id)
-        if document_ids is None:
-            ready_docs = (
-                self.db.query(Document)
-                .filter(
-                    Document.user_id == user_id,
-                    Document.subject_id == subject_id,
-                    Document.status == DocumentStatus.READY,
-                )
-                .all()
-            )
-            document_ids = [d.id for d in ready_docs]
-        if not document_ids:
-            return []
-        context = ""
-        try:
-            context = await self._build_rag_context(user_id, document_ids, "medium")
-        except HTTPException:
-            context = ""
-        if not context:
-            return []
-        return await llm_manager.suggest_topics(
-            subject.name, context, limit=8, existing_topics=existing_topics
-        )
+        document_ids: List[UUID],
+        topic: Optional[str],
+        count: int,
+    ) -> str:
+        """The material one quiz is written from - looked up ONCE per quiz.
 
-    async def ensure_document_topics(self, user_id: UUID, document: Document) -> List[str]:
-        """Topics for exactly this one document, generated once and cached
-        on Document.topics_json (not merged with any other document's -
-        each document gets its own independent topic list and, via
-        PathService, its own independently-gated Lộ trình). Backfills
-        documents that predate this column (topics_json still NULL)."""
-        if document.topics_json:
-            return json.loads(document.topics_json)
-        if document.status != DocumentStatus.READY or not document.subject_id:
-            return []
-        subject = self.db.query(Subject).filter(Subject.id == document.subject_id).first()
-        if not subject:
-            return []
-        topics = await self.suggest_topics_for_subject(
-            user_id, document.subject_id, document_ids=[document.id]
-        )
-        if not topics:
-            # Cache the negative result too (a non-empty JSON string "[]",
-            # still truthy) - otherwise the check above stays falsy forever
-            # for a document the AI genuinely has nothing to say about, and
-            # every future call (every "Tạo Quiz" open, every Lộ trình view)
-            # retries the full RAG+LLM round trip for it again instead of
-            # remembering "nothing here".
-            document.topics_json = "[]"
-            self.db.commit()
-            return []
-        ordered = await llm_manager.order_topics(subject.name, [], topics)
-        document.topics_json = json.dumps(ordered, ensure_ascii=False)
-        self.db.commit()
-        return ordered
+        - a topic: the document chunks that best match the topic itself (no
+          score cutoff - the best chunks of the learner's own documents are
+          the material even when their scores are modest);
+        - no topic ("Tổng hợp"): small runs of consecutive chunks picked at
+          random from all over the documents, so one quiz samples the whole
+          material and the next quiz other parts of it;
+        - no documents: "" (general knowledge of the subject).
+        """
+        if not document_ids:
+            return ""
+        rag = RAGPipeline()
+        if topic:
+            results = await rag.search_documents(topic, user_id, document_ids, limit=TOPIC_CONTEXT_CHUNKS)
+            return rag.build_context(topic, results)
+        chunks: List[dict] = []
+        for document_id in document_ids:
+            chunks.extend(await qdrant_store.document_chunks(user_id, document_id))
+        return rag.build_context("tổng hợp", _spread_sample(chunks, count))
 
     async def create_next_quiz(
         self,
@@ -624,100 +427,68 @@ class QuizService:
         difficulty="medium",
         document_id: Optional[UUID] = None,
     ) -> Quiz:
-        """Create the next quiz for a subject.
-
-        Pool order (dedup, decision: a new quiz must not equal the last one):
-          1. Shared bank for this subject key (filtered by topic unless the user
-             asked for all knowledge), EXCLUDING questions the user has already
-             seen in recent quizzes for this subject.
-          2. Fresh AI questions for the topic (RAG context when the subject has
-             READY docs), each verified by the AI as belonging to the subject,
-             then upserted into the shared bank so it grows for everyone.
-        A little overlap is allowed only when the available pool is shorter
-        than the requested count.
-        """
+        """Create the next quiz for a subject: fresh AI questions written from
+        the learner's own material (see _quiz_context), checked by the AI,
+        none repeating a question of the learner's 5 most recent quizzes of
+        this subject. `document_id` (a Lộ trình topic of one document) narrows
+        the material to that document."""
         subject = self._verify_subject_ownership(subject_id, user_id)
-        skey = self._subject_key(subject)
+        topic = topic.strip() if (topic and not all_knowledge) else None
 
-        # 1) Recently-used question texts for this subject (dedup source).
         seen = {
             q.question_text
             for quiz in (
                 self.db.query(Quiz)
+                .options(selectinload(Quiz.questions))
                 .filter(Quiz.user_id == user_id, Quiz.subject_id == subject_id)
                 .order_by(desc(Quiz.created_at))
                 .limit(5)
                 .all()
             )
             for q in quiz.questions
+            if q.question_text
         }
 
-        pool = self.list_shared_bank(skey, topic=None if all_knowledge else topic,
-                                     exclude_texts=[s for s in seen if s])
-        used_ai = False
+        document_ids = [document_id] if document_id else self._ready_document_ids(user_id, subject_id)
+        context = await self._quiz_context(user_id, document_ids, topic, num_questions)
 
-        # 2) Fill the gap with fresh, verified AI questions. A single round can
-        # fall short of `remaining` - the model may return fewer raw proposals
-        # than asked, or AI-verify can reject several of them - so retry a few
-        # more rounds asking for just what's still missing (excluding anything
-        # already kept, so the model doesn't re-propose the same question).
-        # Stop early once a round yields nothing - the model has no more to
-        # give for this scope, further attempts would just waste time.
-        remaining = num_questions - len(pool)
-        if remaining > 0:
-            exclude = set(seen)
-            for _ in range(3):
-                if remaining <= 0:
-                    break
-                ai_questions = await self._generate_verified_ai_questions(
-                    user_id, subject, topic, all_knowledge, remaining, difficulty, exclude,
-                    document_id=document_id,
-                )
-                if not ai_questions:
-                    break
-                # "Tổng hợp" (all-knowledge) questions get no per-question
-                # topic (topic=None here) - they have no document_id either,
-                # so there is no per-document Lộ trình path for them to be
-                # attributed to anyway (see PathService.document_topic_groups,
-                # filtered by Quiz.document_id).
-                pool = pool + [
-                    self._upsert_shared(skey, q, None if all_knowledge else topic)
-                    for q in ai_questions
-                ]
-                exclude |= {q["question_text"] for q in ai_questions}
-                used_ai = True
-                remaining = num_questions - len(pool)
+        # A round can fall short (fewer proposals than asked, some rejected by
+        # the check): a few more rounds ask for just what is still missing,
+        # excluding everything already proposed. A round that yields nothing
+        # ends it - the material has no more to give.
+        pool: List[dict] = []
+        exclude = set(seen)
+        for _ in range(3):
+            remaining = num_questions - len(pool)
+            if remaining <= 0:
+                break
+            fresh = await self._generate_verified_ai_questions(
+                subject, topic, remaining, difficulty, exclude, context,
+            )
+            if not fresh:
+                break
+            pool.extend(fresh)
+            exclude |= {q["question_text"] for q in fresh}
 
-        # Take the requested amount; allow slight overlap if the pool is short.
-        chosen = random.sample(pool, num_questions) if len(pool) > num_questions else pool
+        chosen = pool[:num_questions]
         if not chosen:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Chưa có câu hỏi cho phạm vi này. Hãy tải tài liệu cho môn hoặc mở rộng phạm vi 'Ôn tất cả kiến thức'.",
+                detail="Chưa tạo được câu hỏi cho phạm vi này. Bạn thử lại sau ít phút, hoặc chọn phạm vi khác.",
             )
 
-        from app.models import QuizDifficulty as _QD
         try:
-            diff = _QD(difficulty) if not hasattr(difficulty, "value") else difficulty
+            diff = QuizDifficulty(difficulty) if not hasattr(difficulty, "value") else difficulty
         except ValueError:
-            diff = _QD.MEDIUM
+            diff = QuizDifficulty.MEDIUM
 
-        # Distinguish repeated quizzes of the same scope ("Tổng hợp", or a
-        # given topic) with a running count instead of a title that's
-        # identical every time (previously `subject.name` when all_knowledge,
-        # so every "Tổng hợp" quiz in a subject shared one title). Counted by
-        # the `topic` column itself (exact match), not a title LIKE pattern -
-        # a topic that's a prefix of another ("Entropy" vs "Entropy có điều
-        # kiện") would otherwise inflate the wrong one's count.
-        label = topic.strip() if topic else "Tổng hợp"
-        quiz_topic = topic.strip() if (topic and not all_knowledge) else None
+        # Repeated quizzes of the same scope ("Tổng hợp", or a given topic)
+        # get a running number instead of identical titles. Counted by the
+        # `topic` column itself (exact match), not a title LIKE pattern.
+        label = topic or "Tổng hợp"
         existing_count = (
             self.db.query(Quiz)
-            .filter(
-                Quiz.user_id == user_id,
-                Quiz.subject_id == subject_id,
-                Quiz.topic == quiz_topic,
-            )
+            .filter(Quiz.user_id == user_id, Quiz.subject_id == subject_id, Quiz.topic == topic)
             .count()
         )
         quiz = Quiz(
@@ -725,30 +496,23 @@ class QuizService:
             subject_id=subject_id,
             document_id=document_id,
             title=f"{label} - Bài số {existing_count + 1}",
-            # Recorded so Lộ trình (path_service.document_topic_groups) can
-            # later tell which quizzes count toward which (document, topic)
-            # path's progress. NULL for "Tổng hợp"/all-knowledge quizzes -
-            # those don't count toward any one topic.
-            topic=quiz_topic,
+            # Lộ trình (path_service.document_topic_groups) counts quizzes
+            # toward a (document, topic) pair by these two columns. NULL for
+            # "Tổng hợp" - it counts toward no one topic.
+            topic=topic,
             difficulty=diff,
-            source="ai" if used_ai else "shared",
+            source="ai",
         )
         self.db.add(quiz)
-        self.db.commit()
-        self.db.refresh(quiz)
-
+        self.db.flush()
         for q in chosen:
             self.db.add(QuizQuestion(
                 quiz_id=quiz.id,
-                question_text=q.question_text,
-                options=q.options,
-                correct_answer=q.correct_answer,
-                explanation=q.explanation,
-                # Every `chosen` row is a SharedQuizQuestion, which already
-                # carries its own per-question topic (even inside a "Tổng
-                # hợp" pool) - copy it over so wrong answers can be
-                # attributed to a topic regardless of this quiz's own scope.
-                topic=q.topic,
+                question_text=q["question_text"],
+                options=json.dumps(q["options"], ensure_ascii=False),
+                correct_answer=q["correct_answer"],
+                explanation=q["explanation"],
+                topic=topic,
             ))
         self.db.commit()
         self.db.refresh(quiz)
@@ -756,139 +520,162 @@ class QuizService:
 
     async def _generate_verified_ai_questions(
         self,
-        user_id: UUID,
         subject: Subject,
         topic: Optional[str],
-        all_knowledge: bool,
         count: int,
         difficulty,
         seen_texts: set,
-        document_id: Optional[UUID] = None,
+        context: str,
     ) -> List[dict]:
-        """Generate `count` NEW questions for the subject (optionally narrowed
-        to `topic`), grounded in RAG context when available. Each question is
-        AI-verified against the subject; only verified ones are kept.
-
-        `document_id`, when given (a Lộ trình topic scoped to one specific
-        document), narrows the RAG context to just that document instead of
-        every READY document of the subject - keeps generated questions on
-        the exact material the topic came from.
-        """
-        context = ""
-        if document_id:
-            doc_ids = [document_id]
-        else:
-            ready_docs = (
-                self.db.query(Document)
-                .filter(
-                    Document.user_id == user_id,
-                    Document.subject_id == subject.id,
-                    Document.status == DocumentStatus.READY,
-                )
-                .all()
-            )
-            doc_ids = [d.id for d in ready_docs]
-        if doc_ids:
-            try:
-                context = await self._build_rag_context(user_id, doc_ids, difficulty)
-            except HTTPException:
-                context = ""
-
+        """`count` NEW questions for the subject (narrowed to `topic` when
+        given), written from `context` when there is one. The whole set is
+        checked by the AI in ONE call; only questions it confirms are kept."""
         diff_val = difficulty.value if hasattr(difficulty, "value") else str(difficulty)
         generated = await llm_manager.generate_quiz(
             topic=(topic or ("toàn bộ kiến thức của môn " + subject.name)),
-            num_questions=count + 2,  # over-generate a little to survive verification
+            # Over-generate: the check (a strict judge) turns down about a quarter.
+            num_questions=count + max(2, (count * 2 + 4) // 5),
             difficulty=diff_val,
             context=context,
             subject=subject.name,
-            excluded=[s for s in seen_texts][:20],
+            excluded=list(seen_texts)[:20],
         )
 
-        kept: List[dict] = []
+        candidates: List[dict] = []
         for q in generated or []:
-            if len(kept) >= count:
-                break
             if not isinstance(q, dict):
                 continue
             text = (q.get("question_text") or "").strip()
-            options = (q.get("options") or [])[:4]
-            if not text or len(options) < 2 or text in seen_texts:
+            options = [str(o) for o in (q.get("options") or [])[:4]]
+            if not text or len(options) < 2 or text in seen_texts or any(c["question_text"] == text for c in candidates):
                 continue
-            verdict = await llm_manager.verify_quiz_question(
-                subject=subject.name,
-                topic=topic,
-                question={
-                    "question_text": text,
-                    "options": options,
-                    "correct_answer": q.get("correct_answer", 0),
-                },
-                context=context,
-            )
-            if not verdict.get("ok"):
-                continue
-            kept.append({
+            candidates.append({
                 "question_text": text,
                 "options": options,
                 "correct_answer": self._normalize_correct(q.get("correct_answer", 0), len(options)),
                 "explanation": (q.get("explanation") or "").strip() or None,
             })
-        return kept
+        if not candidates:
+            return []
+        verdicts = await llm_manager.verify_quiz_questions(subject.name, topic, candidates, context)
+        return [q for q, verdict in zip(candidates, verdicts) if verdict.get("ok")][:count]
 
     @staticmethod
     def _normalize_correct(raw: int, option_count: int) -> int:
         """Accept a correct-answer given as an index or a letter (A/B/C/D)."""
         letters = ["A", "B", "C", "D"]
         if isinstance(raw, str) and raw.strip().upper() in letters:
-            return letters.index(raw.strip().upper())
+            index = letters.index(raw.strip().upper())
+            return index if index < option_count else 0
         if isinstance(raw, int) and 0 <= raw < option_count:
             return raw
         return 0
 
-    def _upsert_shared(self, skey: str, data: dict, topic: Optional[str]) -> SharedQuizQuestion:
-        """Add a verified AI question to the shared bank (unique on
-        subject_key + question_text); returns the stored row so it can be used
-        immediately in this quiz."""
-        existing = (
-            self.db.query(SharedQuizQuestion)
-            .filter(
-                SharedQuizQuestion.subject_key == skey,
-                SharedQuizQuestion.question_text == data["question_text"],
-            )
-            .first()
-        )
-        if existing:
-            return existing
-        row = SharedQuizQuestion(
-            subject_key=skey,
-            topic=topic,
-            question_text=data["question_text"],
-            options=json.dumps(data["options"]),
-            correct_answer=data["correct_answer"],
-            explanation=data.get("explanation"),
-            difficulty="medium",
-        )
-        self.db.add(row)
+    # ------------------------------------------------------------------
+    # Lộ trình topics of one document
+    # ------------------------------------------------------------------
+
+    async def detect_document_topics(self, user_id: UUID, document: Document, subject_name: str) -> List[str]:
+        """The topics one document covers, read from ALL of it: its chunks in
+        page order, grouped into parts of at most TOPIC_PART_CHARS characters;
+        the AI lists each part's topics (TOPIC_PARALLEL parts at a time), then
+        one call edits them into the final list (duplicates merged, umbrella
+        titles and crumbs folded in, learn-this-before-that order). No fixed
+        number of topics - TOPIC_SAFETY_CAP only guards against a runaway list."""
+        chunks = await qdrant_store.document_chunks(user_id, document.id)
+        parts: List[List[str]] = [[]]
+        size = 0
+        for chunk in chunks:
+            content = chunk["content"].strip()
+            if not content:
+                continue
+            if parts[-1] and size + len(content) > TOPIC_PART_CHARS:
+                parts.append([])
+                size = 0
+            parts[-1].append(content)
+            size += len(content)
+        parts = [part for part in parts if part]
+        if not parts:
+            return []
+        limit = asyncio.Semaphore(TOPIC_PARALLEL)
+
+        async def topics_of(index: int, part: List[str]) -> List[str]:
+            async with limit:
+                return await llm_manager.list_topics(subject_name, "\n".join(part), index, len(parts))
+
+        lists = await asyncio.gather(*(topics_of(i, part) for i, part in enumerate(parts, 1)))
+        # Always edited once more (also a one-part document): duplicates and
+        # near-duplicates merged, umbrella titles and crumbs folded in.
+        topics = await llm_manager.merge_topics(subject_name, list(lists), pages=_page_count(chunks))
+        return topics[:TOPIC_SAFETY_CAP]
+
+    async def ensure_document_topics(self, user_id: UUID, document: Document) -> List[str]:
+        """Topics for exactly this one document, detected once and cached on
+        Document.topics_json (each document has its own independent Lộ
+        trình). A document that already has topics keeps them - progress is
+        recorded per topic name."""
+        if document.topics_json:
+            return json.loads(document.topics_json)
+        if document.status != DocumentStatus.READY or not document.subject_id:
+            return []
+        subject = self.db.query(Subject).filter(Subject.id == document.subject_id).first()
+        if not subject:
+            return []
+        topics = await self.detect_document_topics(user_id, document, subject.name)
+        # "[]" is cached too: a document the AI finds nothing in is not
+        # retried on every visit.
+        document.topics_json = json.dumps(topics, ensure_ascii=False)
         self.db.commit()
-        self.db.refresh(row)
-        return row
+        return topics
+
+
+_PAGE_MARKER = re.compile(r"\[Trang (\d+)\]")
+
+
+def _page_count(chunks: List[dict]) -> Optional[int]:
+    """How many pages a document's chunks cover (their "[Trang N]" markers)."""
+    pages = {int(n) for chunk in chunks for n in _PAGE_MARKER.findall(chunk.get("content") or "")}
+    return len(pages) or None
+
+
+def _spread_sample(chunks: List[dict], count: int) -> List[dict]:
+    """Runs of SPREAD_RUN consecutive chunks, one picked at random inside each
+    of several equal slices of the material - enough text for `count`
+    questions, taken from all over it rather than from its first pages."""
+    if not chunks:
+        return []
+    wanted = min(len(chunks), max(TOPIC_CONTEXT_CHUNKS, 2 * count))
+    runs = max(1, -(-wanted // SPREAD_RUN))
+    slice_size = len(chunks) / runs
+    picked: List[dict] = []
+    for run in range(runs):
+        lo = int(run * slice_size)
+        hi = max(lo, int((run + 1) * slice_size) - SPREAD_RUN)
+        start = random.randint(lo, hi) if hi > lo else lo
+        picked.extend(chunks[start:start + SPREAD_RUN])
+    return picked[:wanted]
 
 
 # Topic detection is an AI call, and the pages that trigger it (the documents
 # list, polled every few seconds while a file is processed; Lộ trình; Hôm nay)
 # load often. Per document: never two runs at once, and a new run at most once
 # every TOPIC_RETRY_SECONDS (a run that found nothing caches "[]" and is not
-# retried at all - see ensure_document_topics).
+# retried at all - see ensure_document_topics). When the AI account itself
+# cannot serve (no quota, bad key), no new run starts until the server
+# restarts: every one would fail the same way.
 TOPIC_RETRY_SECONDS = 600
 _topic_running: set = set()
 _topic_started: dict = {}
+_topic_account_blocked: Optional[str] = None
 
 
 def start_topic_backfill(document_id: UUID, user_id: UUID) -> None:
     """Start topic detection for a document in the background, unless it is
-    running already or was started less than TOPIC_RETRY_SECONDS ago."""
+    running already, was started less than TOPIC_RETRY_SECONDS ago, or the AI
+    account is out of service."""
     import time
     from app.utils.background import spawn
-    if document_id in _topic_running:
+    if document_id in _topic_running or _topic_account_blocked:
         return
     now = time.monotonic()
     if now - _topic_started.get(document_id, -TOPIC_RETRY_SECONDS) < TOPIC_RETRY_SECONDS:
@@ -904,11 +691,11 @@ async def backfill_document_topics_in_background(document_id: UUID, user_id: UUI
     respond immediately (GET /documents/, PathService).
 
     Opens its own short-lived session rather than reusing the request's
-    (same reasoning as DocumentService.process_document / recover_stuck_documents:
-    the request's session/connection is gone by the time this runs, since the
-    request already returned)."""
+    (the request has already returned by the time this runs). A failure is
+    logged (the document then has no topics yet and is tried again later)."""
     import time
     from app.database import SessionLocal
+    global _topic_account_blocked
     if document_id in _topic_running:
         return
     _topic_running.add(document_id)
@@ -918,7 +705,10 @@ async def backfill_document_topics_in_background(document_id: UUID, user_id: UUI
             doc = s.query(Document).filter(Document.id == document_id).first()
             if doc:
                 await QuizService(s).ensure_document_topics(user_id, doc)
+    except AIAccountError as exc:
+        _topic_account_blocked = str(exc)
+        logger.error("Topic detection stopped until restart (AI account): %s - document %s", exc, document_id)
     except Exception:
-        pass
+        logger.exception("Topic detection failed for document %s", document_id)
     finally:
         _topic_running.discard(document_id)

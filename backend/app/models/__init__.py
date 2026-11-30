@@ -6,7 +6,6 @@ from app.models.document import Document, DocumentStatus
 from app.models.quiz import Quiz, QuizQuestion, QuizDifficulty
 from app.models.quiz_result import QuizResult, QuizAnswer
 from app.models.reading import ReadingAnnotation, ReadingChatMessage
-from app.models.shared_question import SharedQuizQuestion
 from app.models.review import Review
 from app.models.essay import Essay
 from app.models.class_room import ClassRoom, Enrollment
@@ -29,7 +28,6 @@ __all__ = [
     "QuizAnswer",
     "ReadingAnnotation",
     "ReadingChatMessage",
-    "SharedQuizQuestion",
     "Review",
     "Essay",
     "ClassRoom",

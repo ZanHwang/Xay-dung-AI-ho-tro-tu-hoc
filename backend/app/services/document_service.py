@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import or_
 from starlette.concurrency import run_in_threadpool
 from app.config import settings
-from app.models import Document, Subject, DocumentStatus
+from app.models import Document, Subject, DocumentStatus, TopicLesson
 from app.schemas.document import DocumentUpdate
 from fastapi import HTTPException, status, UploadFile
 from app.services.storage import storage, document_key, document_prefix, figure_key, run_cache_key
@@ -703,6 +703,9 @@ class DocumentService:
 
         document.status = DocumentStatus.UPLOADED
         document.error_message = None
+        # Its "Học" lessons were written from the old content: written again
+        # from the new one the next time each is opened.
+        self.db.query(TopicLesson).filter(TopicLesson.document_id == document_id).delete(synchronize_session=False)
         self.db.commit()
         self.db.refresh(document)
 

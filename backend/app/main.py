@@ -3,7 +3,6 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from app.ai.errors import AIAccountError, AIUnavailableError
-from sqlalchemy.orm import sessionmaker
 from app.config import settings
 from app.database import engine, Base
 
@@ -13,14 +12,7 @@ from app.routers import (
     path, essays, classes, exams,
 )
 
-# Seed the shared question bank (idempotent - only inserts missing rows).
-def _seed_shared_bank() -> None:
-    from app.data.seed_shared import seed_shared_questions
-    SessionLocal = sessionmaker(bind=engine)
-    with SessionLocal() as session:
-        seed_shared_questions(session)
-
-# Create database tables + seed. Tolerant: a transient DB outage (e.g. flaky
+# Create database tables. Tolerant: a transient DB outage (e.g. flaky
 # DNS to the cloud DB) must not crash the process - requests that need the DB
 # will surface a clear error instead.
 #
@@ -36,7 +28,6 @@ def _startup_db_setup() -> None:
             bind=engine,
             tables=[table for table in Base.metadata.sorted_tables if not table.info.get("explicit_install")],
         )
-        _seed_shared_bank()
     except Exception as exc:  # noqa: BLE001 - startup must stay alive
         import logging
         logging.getLogger(__name__).warning(
