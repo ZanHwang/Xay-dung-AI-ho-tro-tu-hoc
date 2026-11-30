@@ -18,8 +18,8 @@ class ReadingAnnotation(Base):
     __tablename__ = "reading_annotations"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    document_id = Column(UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    document_id = Column(UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True)
     page = Column(Integer, nullable=True)
     text = Column(Text, nullable=False)
     type = Column(String(20), nullable=False, default="note")  # "note" | "highlight" | "summary"
@@ -37,8 +37,8 @@ class ReadingChatMessage(Base):
     __tablename__ = "reading_chat_messages"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    document_id = Column(UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    document_id = Column(UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True)
     role = Column(String(20), nullable=False, default="user")  # "user" | "assistant"
     content = Column(Text, nullable=False)
     sources = Column(JSON, nullable=True)  # RAG sources (assistant answers only)

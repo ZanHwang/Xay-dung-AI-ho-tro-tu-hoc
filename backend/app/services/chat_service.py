@@ -138,6 +138,8 @@ class ChatService:
         self, turn: ChatTurn, user_id: UUID, request: ChatRequest, on_status: Optional[StatusCallback] = None,
     ) -> PreparedAnswer:
         attachments = _attachments(turn.user_message)
+        # Reading an image may call the AI: hand the DB connection back first.
+        self._release_connection()
         images = await self._read_images(user_id, turn.user_message, attachments, on_status)
         notes = _attachment_notes(attachments)
 
@@ -161,6 +163,8 @@ class ChatService:
             question = f"{question}\n\n{notes}"
 
         transcripts = "\n".join(item["transcript"] for item in attachments if item.get("transcript"))
+        # Every read is done; the search and the answer can take a minute.
+        self._release_connection()
         turn.prepared = await ai_orchestrator.prepare(
             user_id,
             question,
@@ -172,6 +176,15 @@ class ChatService:
             on_status=on_status,
         )
         return turn.prepared
+
+    def _release_connection(self) -> None:
+        """Hand this session's DB connection back to the pool before a long
+        AI call. Held idle that long, Neon's pooler can drop it and the answer
+        saved afterwards would fail; the next query checks out a connection
+        that pool_pre_ping has verified. Nothing is pending here (every write
+        so far was committed), so the rollback only ends the read
+        transaction; loaded objects reload on their next use."""
+        self.db.rollback()
 
     async def _read_images(
         self,

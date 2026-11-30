@@ -203,10 +203,13 @@ export const authApi = {
    * Change password
    */
   async changePassword(oldPassword: string, newPassword: string): Promise<void> {
-    await httpClient.post("/auth/change-password", {
+    // The change ends every earlier session, this one included: keep the
+    // fresh token the server returns so this device stays signed in.
+    const result: { access_token?: string } = await httpClient.post("/auth/change-password", {
       old_password: oldPassword,
       new_password: newPassword,
     });
+    if (result.access_token) setAuthToken(result.access_token);
   },
 };
 

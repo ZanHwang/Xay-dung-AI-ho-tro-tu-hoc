@@ -99,17 +99,17 @@ def root():
 
 
 @app.get("/health")
-async def health_check():
-    """Health check endpoint."""
-    from app.utils.health import get_health_status
-    return await get_health_status()
+def health_check():
+    """Render's liveness probe: the process answers, nothing else is touched
+    (see app/utils/health.py)."""
+    return {"status": "healthy"}
 
 
-@app.get("/health/db")
-async def health_database():
-    """Database health check."""
-    from app.utils.health import check_database
-    return await check_database()
+@app.get("/health/deep")
+async def health_deep():
+    """Database + Qdrant reachability, ok / error per part - for checking a deploy."""
+    from app.utils.health import get_deep_health
+    return await get_deep_health()
 
 
 # Include routers

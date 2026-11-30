@@ -80,6 +80,10 @@ async def reading_ask_stream(
                 prepared, figure_note = await service.prepare_ask(document, user, data, on_status)
                 if figure_note:
                     await emit("figure", {"figure_note": figure_note})
+            # Hand the DB connection back while the answer streams (Neon's
+            # pooler can drop one held idle that long); the summary saved
+            # below checks out a verified one. Every write so far is committed.
+            db.rollback()
             pieces = []
             async for piece in ai_orchestrator.answer_stream(prepared):
                 pieces.append(piece)

@@ -17,6 +17,8 @@ class User(Base):
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    # Sessions issued before this moment are refused (utils/security.py).
+    password_changed_at = Column(DateTime, nullable=True)
 
     # Relationships
     subjects = relationship("Subject", back_populates="user", cascade="all, delete-orphan")

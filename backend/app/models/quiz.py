@@ -20,8 +20,8 @@ class Quiz(Base):
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     # Nullable: a review quiz ("Ôn câu đến hạn") can pull due questions from
     # several subjects at once, so it isn't scoped to just one.
-    subject_id = Column(UUID(as_uuid=True), ForeignKey("subjects.id", ondelete="CASCADE"), nullable=True)
-    document_id = Column(UUID(as_uuid=True), ForeignKey("documents.id", ondelete="SET NULL"), nullable=True)
+    subject_id = Column(UUID(as_uuid=True), ForeignKey("subjects.id", ondelete="CASCADE"), nullable=True, index=True)
+    document_id = Column(UUID(as_uuid=True), ForeignKey("documents.id", ondelete="SET NULL"), nullable=True, index=True)
     title = Column(String(255), nullable=False)
     difficulty = Column(Enum(QuizDifficulty), default=QuizDifficulty.MEDIUM)
     # Where the quiz's questions came from: "llm" (topic knowledge),

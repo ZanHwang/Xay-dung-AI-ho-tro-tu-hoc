@@ -29,8 +29,8 @@ class QuizAnswer(Base):
     __tablename__ = "quiz_answers"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    quiz_result_id = Column(UUID(as_uuid=True), ForeignKey("quiz_results.id", ondelete="CASCADE"), nullable=False)
-    question_id = Column(UUID(as_uuid=True), ForeignKey("quiz_questions.id", ondelete="CASCADE"), nullable=False)
+    quiz_result_id = Column(UUID(as_uuid=True), ForeignKey("quiz_results.id", ondelete="CASCADE"), nullable=False, index=True)
+    question_id = Column(UUID(as_uuid=True), ForeignKey("quiz_questions.id", ondelete="CASCADE"), nullable=False, index=True)
     selected_answer = Column(Integer, nullable=True)  # Index of selected option
     is_correct = Column(Boolean, nullable=False)
     time_spent = Column(Integer, nullable=True)  # seconds

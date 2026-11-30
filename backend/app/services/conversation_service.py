@@ -7,7 +7,8 @@ from app.schemas.conversation import ConversationCreate, ConversationUpdate
 from fastapi import HTTPException, status
 from fastapi.concurrency import run_in_threadpool
 import time
-from psycopg2 import OperationalError
+# SQLAlchemy wraps the driver's error: psycopg2's own class never reaches here.
+from sqlalchemy.exc import OperationalError
 
 
 class ConversationService:
