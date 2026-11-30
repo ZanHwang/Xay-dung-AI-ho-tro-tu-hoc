@@ -1,14 +1,19 @@
+import asyncio
 import json
+import unicodedata
 from decimal import Decimal
 from uuid import UUID, uuid4
 
 import fitz
 import pytest
 from fastapi.testclient import TestClient
+from fastapi import HTTPException
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import Session
 
 from app.ai.llm import llm_manager
+from app.ai.errors import AIAccountError, AIServiceError
+from app.config import settings
 from app.database import Base, get_db
 from app.install_exam_schema import install_exam_schema
 from app.main import app
@@ -17,12 +22,15 @@ from app.models.exam import ExamSubmission
 from app.schemas.exam import GradingKey
 from app.services import exam_grading
 from app.services.essay_arithmetic import check_equation
-from app.services.exam_uploads import ExamUpload, render_uploads
+from app.services.essay_service import validated_rubric
+from app.services.exam_uploads import ExamPage, ExamUpload, render_uploads
 from app.utils.security import create_access_token
 
 
 @pytest.fixture
 def exam_db(tmp_path, monkeypatch):
+    # Image-first reading is enabled; the optional text-only mode is checked separately.
+    monkeypatch.setattr(settings, "exam_handwriting_enabled", True)
     async def unexpected_call(*args, **kwargs):
         raise AssertionError("The exam tests must supply their own vision responses.")
 
@@ -143,6 +151,26 @@ def test_schema_is_explicit(exam_db):
     assert client.get("/api/exams/history", headers=auth).json() == []
 
 
+@pytest.mark.parametrize("error", [
+    AIAccountError("Chưa cấu hình khóa AI (OPENAI_API_KEY)."),
+    AIAccountError("Tài khoản AI đã hết hạn mức."),
+    AIServiceError("Dịch vụ AI chưa phản hồi hợp lệ."),
+])
+def test_ai_failure_is_reported_without_saving_an_unreadable_submission(exam_db, monkeypatch, error):
+    engine, client = exam_db
+    install_exam_schema(engine)
+    _, auth = account(engine, "Học sinh")
+
+    async def unavailable(*args):
+        raise error
+
+    monkeypatch.setattr(exam_grading, "exam_json", unavailable)
+    response = client.post("/api/exams/submissions", files=uploads(False), headers=auth)
+    assert response.status_code == 503
+    assert response.json()["detail"] == str(error)
+    assert client.get("/api/exams/history", headers=auth).json() == []
+
+
 @pytest.mark.parametrize("include_official, score, source, full_grade", [
     (True, "6.25", "official", False), (False, "8.25", "ai", False), (True, "8", "official", True),
 ])
@@ -191,8 +219,41 @@ def test_uncertain_inputs_never_get_a_score(exam_db, monkeypatch, problem):
     data = result.json()
     assert data["state"] == "needs_review"
     assert data["ai_total"] is None
-    assert data["analysis"]["grades"] == []
+    expected = {"bad_quote": ["1"], "wrong_points": ["1"], "missing_answer": ["1"], "conflicting_mark": ["2"]}
+    assert [grade["id"] for grade in data["analysis"]["grades"]] == expected.get(problem, [])
     assert data["analysis"]["reason"]
+
+
+def test_regrade_rereads_legacy_ocr_instead_of_reusing_old_wrong_transcripts(exam_db, monkeypatch):
+    engine, client = exam_db
+    install_exam_schema(engine)
+    _, auth = account(engine, "Học sinh")
+    monkeypatch.setattr(exam_grading, 'exam_json', model_response(bad_quote=True))
+    response = client.post('/api/exams/submissions', files=uploads(), headers=auth)
+    assert response.status_code == 201 and response.json()['state'] == 'needs_review'
+    previous = response.json()
+    with Session(engine) as db:
+        row = db.get(ExamSubmission, UUID(previous['id']))
+        analysis = json.loads(row.analysis)
+        for page in analysis['pages']:
+            page.pop('ocr_version', None)
+        analysis['pages'][0]['text'] = 'Legacy OCR: wrong data.'
+        row.analysis = json.dumps(analysis)
+        db.commit()
+    calls = []
+    fresh_model = model_response()
+
+    async def fresh(prompt, image=None):
+        if image:
+            calls.append(image)
+        return await fresh_model(prompt, image)
+
+    monkeypatch.setattr(exam_grading, 'exam_json', fresh)
+    result = client.post(f"/api/exams/submissions/{previous['id']}/regrade", json={'revision': previous['revision']}, headers=auth)
+    assert result.status_code == 200 and result.json()['state'] == 'graded'
+    assert len(calls) == 3
+    assert all(page['ocr_version'] == exam_grading.EXAM_OCR_VERSION for page in result.json()['analysis']['pages'])
+    assert 'Legacy OCR' not in result.json()['analysis']['pages'][0]['text']
 
 
 def test_partial_readable_choices_are_graded_without_guessing_a_total(exam_db, monkeypatch):
@@ -265,7 +326,9 @@ def test_partial_readable_choices_are_graded_without_guessing_a_total(exam_db, m
     retry = client.post(f"/api/exams/submissions/{result['id']}/regrade", json={"revision": 1}, headers=auth)
     assert retry.status_code == 200, retry.text
     assert retry.json()["analysis"]["grades"] == grades
-    assert retry.json()["ai_total"] is None and len(image_reads) == 2
+    # Two initial pages plus one bounded reread of the uncertain answer;
+    # regrading still reuses the stored OCR and does not read images again.
+    assert retry.json()["ai_total"] is None and len(image_reads) == 3
 
 
 def test_retry_chickens_problem_uses_saved_ocr_and_keeps_the_history_entry(exam_db, monkeypatch):
@@ -328,6 +391,7 @@ def test_retry_chickens_problem_uses_saved_ocr_and_keeps_the_history_entry(exam_
     assert data["files"] == prior["files"]
     assert data["state"] == "graded" and data["kind"] == "written"
     assert Decimal(data["ai_total"]) == Decimal(data["max_total"]) == 10
+    assert "tạm dùng tổng 10 điểm" in data["analysis"]["reason"]
     assert data["analysis"]["questions"][0]["prompt"] == question
     assert len(client.get("/api/exams/history", headers=owner).json()) == 1
     assert client.post(path, json={"revision": 2}, headers=owner).status_code == 409
@@ -373,7 +437,7 @@ def test_generated_rubric_fits_the_question_scale_exactly():
     assert [item.max_points for item in allocated.rubric] == [Decimal("0.67"), Decimal("0.67"), Decimal("0.66")]
 
 
-def test_native_pdf_questions_use_the_embedded_text_but_answers_keep_the_image():
+def test_native_pdf_keeps_both_embedded_text_and_the_image():
     question = "Question 1: Solve 2x = 4 and show the two steps."
     with fitz.open() as pdf:
         page = pdf.new_page()
@@ -384,8 +448,237 @@ def test_native_pdf_questions_use_the_embedded_text_but_answers_keep_the_image()
         ExamUpload("answer", "bai.pdf", "application/pdf", content),
     ])
     assert exam.native_text == question
-    assert answer.native_text == ""
+    assert answer.native_text == question
     assert answer.image.startswith(b"\xff\xd8\xff")
+
+
+@pytest.mark.parametrize("role", ["exam", "answer", "official"])
+@pytest.mark.parametrize("overlay", ["image", "annotation"])
+def test_pdf_with_visual_content_still_requires_image_reading(overlay, role):
+    with fitz.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((40, 50), "A printed question with handwritten answers underneath.")
+        if overlay == "image":
+            page.insert_image(fitz.Rect(40, 80, 200, 250), stream=document("png"))
+        else:
+            page.add_ink_annot([[(50, 100), (80, 140), (120, 100)]])
+        content = pdf.tobytes()
+    answer, = render_uploads([ExamUpload(role, "bai.pdf", "application/pdf", content)])
+    assert answer.native_text == ""
+
+
+def text_pdf(text):
+    with fitz.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((40, 50), text)
+        return pdf.tobytes()
+
+
+@pytest.mark.parametrize("role", ["exam", "answer", "official"])
+def test_short_pdfs_keep_their_embedded_text(role):
+    answer, = render_uploads([ExamUpload(role, "bai.pdf", "application/pdf", text_pdf("x = 2"))])
+    assert answer.native_text == "x = 2"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["exam", "answer", "official"])
+async def test_upload_uses_image_reading_first_when_enabled(monkeypatch, role):
+    monkeypatch.setattr(settings, "exam_handwriting_enabled", True)
+    page = ExamPage(role, "bai.pdf", 1, b"jpeg", "Embedded PDF text")
+    calls = []
+
+    async def model(prompt, image=None):
+        calls.append(image)
+        return json.dumps({"readable": True, "text": "Text read from the image", "choices": []})
+
+    monkeypatch.setattr(exam_grading, "exam_json", model)
+    readings = await exam_grading.read_pages([page], asyncio.Semaphore(4))
+    assert readings[0].text == "Text read from the image"
+    assert readings[0].readable and calls == [b"jpeg"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["exam", "answer", "official"])
+@pytest.mark.parametrize("failure", ["unreadable", "empty", "uncertain", "json", "service", "none"])
+async def test_upload_falls_back_to_pdf_text_when_image_reading_fails(monkeypatch, failure, role):
+    monkeypatch.setattr(settings, "exam_handwriting_enabled", True)
+    page = ExamPage(role, "bai.pdf", 1, b"jpeg", "Original selectable PDF text")
+    calls = []
+
+    async def model(prompt, image=None):
+        calls.append(image)
+        if failure == "service":
+            raise AIServiceError("Dịch vụ AI chưa sẵn sàng.")
+        if failure == "none":
+            return None
+        if failure == "json":
+            return "invalid JSON"
+        return json.dumps({"readable": failure != "unreadable", "choices": [],
+                           "text": "" if failure == "empty" else "[không đọc được]" if failure == "uncertain" else "Uncertain OCR"})
+
+    monkeypatch.setattr(exam_grading, "exam_json", model)
+    readings = await exam_grading.read_pages([page], asyncio.Semaphore(4))
+    assert readings[0].readable and readings[0].text == page.native_text
+    assert readings[0].choices == [] and calls == [b"jpeg"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["exam", "answer", "official"])
+async def test_page_without_pdf_text_remains_unreadable_when_image_reading_fails(monkeypatch, role):
+    monkeypatch.setattr(settings, "exam_handwriting_enabled", True)
+
+    async def model(*args):
+        return json.dumps({"readable": False, "text": "", "choices": []})
+
+    monkeypatch.setattr(exam_grading, "exam_json", model)
+    readings = await exam_grading.read_pages([ExamPage(role, "scan.pdf", 1, b"jpeg")], asyncio.Semaphore(4))
+    assert not readings[0].readable and not readings[0].text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["exam", "answer", "official"])
+@pytest.mark.parametrize("native_text", ["Selectable PDF text", ""])
+async def test_absent_image_uses_pdf_text_without_an_ocr_call(monkeypatch, role, native_text):
+    monkeypatch.setattr(settings, "exam_handwriting_enabled", True)
+
+    async def unexpected(*args):
+        raise AssertionError("A page with no image must not trigger image OCR.")
+
+    monkeypatch.setattr(exam_grading, "exam_json", unexpected)
+    readings = await exam_grading.read_pages([ExamPage(role, "page.pdf", 1, b"", native_text)], asyncio.Semaphore(4))
+    assert readings[0].text == native_text
+    assert readings[0].readable == bool(native_text)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["exam", "answer", "official"])
+async def test_image_service_error_is_preserved_when_there_is_no_pdf_text(monkeypatch, role):
+    monkeypatch.setattr(settings, "exam_handwriting_enabled", True)
+
+    async def unavailable(*args):
+        raise AIServiceError("Dịch vụ AI chưa sẵn sàng.")
+
+    monkeypatch.setattr(exam_grading, "exam_json", unavailable)
+    with pytest.raises(HTTPException) as exc:
+        await exam_grading.read_pages([ExamPage(role, "scan.png", 1, b"jpeg")], asyncio.Semaphore(4))
+    assert exc.value.status_code == 503
+
+
+def test_handwritten_answer_reading_and_grading_are_disabled(exam_db, monkeypatch):
+    engine, client = exam_db
+    install_exam_schema(engine)
+    _, auth = account(engine, "Học sinh")
+    monkeypatch.setattr(settings, "exam_handwriting_enabled", False)
+    files = [("answer_files", ("bai.png", document("png"), "image/png"))]
+    files.append(("exam_files", ("de.pdf", text_pdf("Explain how photosynthesis supports life on Earth."), "application/pdf")))
+    response = client.post("/api/exams/submissions", headers=auth, files=files)
+    assert response.status_code == 422 and "viết tay" in response.json()["detail"]
+    assert client.get("/api/exams/history", headers=auth).json() == []
+
+
+def test_written_pdf_is_graded_from_embedded_text_without_image_ocr(exam_db, monkeypatch):
+    engine, client = exam_db
+    install_exam_schema(engine)
+    _, auth = account(engine, "Học sinh")
+    monkeypatch.setattr(settings, "exam_handwriting_enabled", False)
+    prompt_text = "Explain how photosynthesis supports life on Earth."
+    answer_text = "Photosynthesis makes oxygen and food for living organisms."
+
+    async def model(prompt, image=None):
+        assert image is None, "A typed written PDF must not require image OCR."
+        if prompt.startswith("Xác định cấu trúc"):
+            response = {"complete": True, "questions": [{"id": "1", "prompt": prompt_text, "max_points": 10}]}
+        elif prompt.startswith("Ghép bài làm"):
+            assert answer_text in prompt
+            response = {"complete": True, "answers": [
+                {"id": "1", "status": "answered", "text": answer_text, "evidence_lines": [1]},
+            ]}
+        elif prompt.startswith("Tự giải"):
+            response = {"complete": True, "keys": [{"id": "1", "solution": "Explain oxygen and food production.",
+                         "rubric": [{"label": "Content", "max_points": 10}]}]}
+        else:
+            assert prompt.startswith("Chấm bài làm")
+            response = {"readable": True, "scores": [{"index": 1, "points": 8, "quote": answer_text,
+                         "feedback": "Cần giải thích thêm."}], "feedback": "Đúng các ý chính.",
+                         "correction": "Giải thích thêm vai trò của thức ăn."}
+        return json.dumps(response, ensure_ascii=False)
+
+    monkeypatch.setattr(exam_grading, "exam_json", model)
+    result = client.post("/api/exams/submissions", headers=auth, files=[
+        ("exam_files", ("de.pdf", text_pdf(prompt_text), "application/pdf")),
+        ("answer_files", ("bai.pdf", text_pdf(answer_text), "application/pdf")),
+    ])
+    assert result.status_code == 201, result.text
+    data = result.json()
+    assert data["state"] == "graded" and data["kind"] == "written"
+    assert Decimal(data["ai_total"]) == 8
+    answer_page = next(page for page in data["analysis"]["pages"] if page["role"] == "answer")
+    assert answer_page["readable"] and answer_page["text"] == answer_text
+
+
+@pytest.mark.parametrize("model_output,reason", [
+    ({"complete": False, "reason": "Chưa xác định được các ý của đề.", "questions": [
+        {"id": "1", "prompt": "Giải thích", "max_points": 1},
+        {"id": "2", "prompt": "So sánh", "max_points": 1},
+    ]}, "Chưa xác định được các ý của đề."),
+    ({"complete": True, "total_points": 2, "questions": [
+        {"id": "1", "prompt": "Câu gồm hai ý", "max_points": 2},
+        {"id": "1.a", "prompt": "Giải thích", "max_points": 1},
+        {"id": "1.b", "prompt": "So sánh", "max_points": 1},
+    ]}, "Tổng điểm trên đề không khớp với điểm từng câu."),
+    ("invalid JSON", "Chưa nhận diện được đầy đủ đề thi."),
+])
+def test_native_pdf_structure_errors_keep_the_original_reason_when_handwriting_is_off(
+    exam_db, monkeypatch, model_output, reason,
+):
+    engine, client = exam_db
+    install_exam_schema(engine)
+    _, auth = account(engine, "Học sinh")
+    monkeypatch.setattr(settings, "exam_handwriting_enabled", False)
+    calls = []
+
+    async def model(prompt, image=None):
+        assert image is None, "Text PDF failures must not trigger handwriting OCR."
+        calls.append(prompt)
+        assert prompt.startswith("Xác định cấu trúc")
+        return json.dumps(model_output, ensure_ascii=False) if isinstance(model_output, dict) else model_output
+
+    monkeypatch.setattr(exam_grading, "exam_json", model)
+    result = client.post("/api/exams/submissions", headers=auth, files=[
+        ("exam_files", ("de.pdf", text_pdf("Question 1 (2 points): a) Explain preprocessing. b) Compare tokenization methods."), "application/pdf")),
+        ("answer_files", ("bai.pdf", text_pdf("1a. Preprocessing normalizes text. 1b. Tokenization splits text into units."), "application/pdf")),
+    ])
+    assert result.status_code == 201, result.text
+    data = result.json()
+    assert data["state"] == "needs_review" and data["ai_total"] is None
+    assert data["analysis"]["reason"] == reason
+    assert data["analysis"]["grades"] == []
+    assert all(page["readable"] and page["text"] for page in data["analysis"]["pages"])
+    assert len(calls) == 1
+
+
+def test_mixed_pdf_still_reads_choice_marks_from_the_image(exam_db, monkeypatch):
+    engine, client = exam_db
+    install_exam_schema(engine)
+    _, auth = account(engine, "Học sinh")
+    calls = []
+    fake = model_response()
+
+    async def model(prompt, image=None):
+        if prompt.startswith("Đọc nguyên văn chữ viết tay"):
+            calls.append(image)
+        return await fake(prompt, image)
+
+    monkeypatch.setattr(exam_grading, "exam_json", model)
+    result = client.post("/api/exams/submissions", headers=auth, files=[
+        uploads(False)[0],
+        ("answer_files", ("bai.pdf", text_pdf("Printed options A and B do not identify a selected answer."), "application/pdf")),
+    ])
+    assert result.status_code == 201, result.text
+    data = result.json()
+    assert data["state"] == "graded" and data["kind"] == "mixed"
+    assert data["analysis"]["answers"][0]["selected_options"] == ["A"]
+    assert len(calls) == 1 and calls[0].startswith(b"\xff\xd8\xff")
 
 
 def test_typed_essay_never_saves_a_fallback_score(exam_db, monkeypatch):
@@ -398,6 +691,134 @@ def test_typed_essay_never_saves_a_fallback_score(exam_db, monkeypatch):
     monkeypatch.setattr(llm_manager, "grade_essay", invalid_grade)
     response = client.post("/api/essays/grade", headers=auth, json={
         "prompt": "Tính x", "rubric": [{"criterion": "Phương pháp", "max": 2}], "essay": "x = 2",
+    })
+    assert response.status_code == 503
+    assert client.get("/api/essays/", headers=auth).json()["essays"] == []
+
+
+@pytest.mark.parametrize("rubric", [
+    "Nội dung - -2", "Nội dung - 0", "Nội dung - 2 điểm thừa",
+    "Nội dung - 2\nLập luận - không hợp lệ", "Nội dung", "", "  \n ",
+    [], None, {}, ["Nội dung"], [{}], [{"criterion": "Nội dung"}],
+    [{"criterion": " ", "max": 2}], [{"criterion": 1, "max": 2}],
+    [{"criterion": "Nội dung", "max": True}],
+    [{"criterion": "Nội dung", "max": float("inf")}],
+    [{"criterion": "Nội dung", "max": float("nan")}],
+    "Nội dung - 2\nnội dung - 3",
+])
+def test_typed_rubric_rejects_invalid_or_ambiguous_criteria(rubric):
+    with pytest.raises(HTTPException) as exc:
+        validated_rubric(rubric)
+    assert exc.value.status_code == 422
+
+
+@pytest.mark.parametrize("rubric", [
+    " Nội dung - 2,5đ\n\nLập luận: 3 điểm ",
+    [{"criterion": " Nội dung ", "max": 2.5}, {"criterion": "Lập luận", "max": 3}],
+])
+def test_typed_rubric_preserves_all_valid_criteria(rubric):
+    assert validated_rubric(rubric) == [
+        {"criterion": "Nội dung", "max": 2.5}, {"criterion": "Lập luận", "max": 3},
+    ]
+
+
+def test_invalid_typed_rubric_is_rejected_before_grading_or_saving(exam_db, monkeypatch):
+    engine, client = exam_db
+    _, auth = account(engine, "Học sinh")
+
+    async def unexpected_call(*args):
+        raise AssertionError("Invalid rubrics must not reach the model.")
+
+    monkeypatch.setattr(llm_manager, "grade_essay", unexpected_call)
+    response = client.post("/api/essays/grade", headers=auth, json={
+        "prompt": "Giải thích", "rubric": "Nội dung - 2\nLập luận - sai", "essay": "Bài làm",
+    })
+    assert response.status_code == 422
+    assert client.get("/api/essays/", headers=auth).json()["essays"] == []
+
+
+@pytest.mark.parametrize("points,quote", [
+    (2, None), (2, ""), (2, "Câu không có trong bài làm"), (2, 123),
+    (0, "Câu không có trong bài làm"),
+])
+def test_typed_essay_rejects_unsupported_quotes_without_saving(exam_db, monkeypatch, points, quote):
+    engine, client = exam_db
+    _, auth = account(engine, "Học sinh")
+
+    async def grade(*args):
+        return {"scores": [{"criterion": "Nội dung", "score": points, "quote": quote}]}
+
+    monkeypatch.setattr(llm_manager, "grade_essay", grade)
+    response = client.post("/api/essays/grade", headers=auth, json={
+        "prompt": "Nêu vai trò quang hợp", "rubric": "Nội dung - 2", "essay": "Em chưa biết.",
+    })
+    assert response.status_code == 503
+    assert client.get("/api/essays/", headers=auth).json()["essays"] == []
+
+
+@pytest.mark.parametrize("points,quote", [(2, "Cây xanh tạo ra ôxi."), (0, "")])
+def test_typed_essay_accepts_supported_evidence_and_zero_without_a_quote(exam_db, monkeypatch, points, quote):
+    engine, client = exam_db
+    _, auth = account(engine, "Học sinh")
+
+    async def grade(*args):
+        return {"scores": [{"criterion": "Nội dung", "score": points, "quote": quote}]}
+
+    monkeypatch.setattr(llm_manager, "grade_essay", grade)
+    response = client.post("/api/essays/grade", headers=auth, json={
+        "prompt": "Nêu vai trò quang hợp", "rubric": "Nội dung - 2",
+        "essay": unicodedata.normalize("NFD", "Cây xanh\n  tạo ra ôxi."),
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == points
+
+
+def test_typed_essay_matches_reordered_criteria_and_recomputes_totals(exam_db, monkeypatch):
+    engine, client = exam_db
+    _, auth = account(engine, "Học sinh")
+
+    async def grade(*args):
+        return {"scores": [
+            {"criterion": " LẬP   LUẬN ", "score": 6, "max": 999, "quote": "Chia hai vế cho 2"},
+            {"criterion": "Nội dung", "score": 1, "max": 999, "quote": "x = 2"},
+        ], "total": 999, "max_total": 999}
+
+    monkeypatch.setattr(llm_manager, "grade_essay", grade)
+    response = client.post("/api/essays/grade", headers=auth, json={
+        "prompt": "Giải thích cách giải 2x = 4", "rubric": "Nội dung - 2\nLập luận - 8",
+        "essay": "Chia hai vế cho 2, ta được x = 2.",
+    })
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["total"] == 7 and data["max_total"] == 10
+    assert [(s["criterion"], s["score"], s["max"]) for s in data["scores"]] == [
+        ("Nội dung", 1, 2), ("Lập luận", 6, 8),
+    ]
+    saved = client.get("/api/essays/", headers=auth).json()["essays"][0]
+    assert saved["total"] == 7 and saved["feedback"]["scores"] == data["scores"]
+
+
+@pytest.mark.parametrize("scores", [
+    [{"score": 1}, {"criterion": "Lập luận", "score": 1}],
+    [{"criterion": "Khác", "score": 1}, {"criterion": "Lập luận", "score": 1}],
+    [{"criterion": "Nội dung", "score": 1}, {"criterion": "nội dung", "score": 1}],
+    [{"criterion": "Nội dung", "score": True}, {"criterion": "Lập luận", "score": 1}],
+    [{"criterion": "Nội dung", "score": -1}, {"criterion": "Lập luận", "score": 1}],
+    [{"criterion": "Nội dung", "score": 3}, {"criterion": "Lập luận", "score": 1}],
+    [{"criterion": "Nội dung", "score": "NaN"}, {"criterion": "Lập luận", "score": 1}],
+    [{"criterion": "Nội dung", "score": "Infinity"}, {"criterion": "Lập luận", "score": 1}],
+    [{"criterion": "Nội dung", "score": 1}],
+])
+def test_typed_essay_rejects_invalid_criterion_scores_without_saving(exam_db, monkeypatch, scores):
+    engine, client = exam_db
+    _, auth = account(engine, "Học sinh")
+
+    async def grade(*args):
+        return {"scores": [score | {"quote": "x = 2"} for score in scores]}
+
+    monkeypatch.setattr(llm_manager, "grade_essay", grade)
+    response = client.post("/api/essays/grade", headers=auth, json={
+        "prompt": "Giải thích cách giải", "rubric": "Nội dung - 2\nLập luận - 8", "essay": "x = 2",
     })
     assert response.status_code == 503
     assert client.get("/api/essays/", headers=auth).json()["essays"] == []
@@ -452,7 +873,9 @@ def test_calculation_does_not_replace_rubrics_that_assess_explanation(exam_db, m
     async def grade_by_rubric(prompt, rubric_json, answer):
         assert prompt == "11 = 10 + x" and answer == "x = 1"
         assert len(json.loads(rubric_json)) == 2
-        return {"scores": [{"score": 8}, {"score": 0}], "overall": "Kết quả đúng. Cần giải thích."}
+        return {"scores": [{"criterion": "Đúng", "score": 8, "quote": "x = 1"},
+                           {"criterion": "Giải thích cách tính", "score": 0}],
+                "overall": "Kết quả đúng. Cần giải thích."}
 
     monkeypatch.setattr(llm_manager, "grade_essay", grade_by_rubric)
     response = client.post("/api/essays/grade", headers=auth, json={

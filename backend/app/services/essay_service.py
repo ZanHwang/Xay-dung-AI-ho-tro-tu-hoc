@@ -8,6 +8,7 @@
 import json
 import math
 import re
+import unicodedata
 from typing import Any, List, Optional
 from uuid import UUID
 
@@ -16,36 +17,61 @@ from fastapi import HTTPException
 from app.models import Essay, Subject, User
 from app.services.essay_arithmetic import grade_calculation
 
+
+def criterion_key(name: str) -> str:
+    return unicodedata.normalize("NFC", " ".join(name.split())).casefold()
+
+
+def evidence_text(text: str) -> str:
+    return unicodedata.normalize("NFC", " ".join(text.split()))
+
+
 def parse_rubric(rubric: Any) -> List[dict]:
-    """Accept list [{criterion, max}] or a string with one 'Ý - Nđ' per line."""
-    if isinstance(rubric, list):
-        out = []
-        for x in rubric:
-            if isinstance(x, dict):
-                out.append({"criterion": str(x.get("criterion", "")),
-                            "max": float(x.get("max", 1))})
-            else:
-                out.append({"criterion": str(x), "max": 1.0})
-        return out or [{"criterion": "Nội dung", "max": 10.0}]
+    """Parse every criterion; never discard bad lines or invent a default rubric."""
     if isinstance(rubric, str):
         items = []
         for line in rubric.splitlines():
-            m = re.match(r"\s*(.+?)\s*[-:]\s*(\d+(?:[.,]\d+)?)\s*đ?", line.strip())
-            if m:
-                items.append({"criterion": m.group(1),
-                              "max": float(m.group(2).replace(",", "."))})
-        return items or [{"criterion": rubric.strip() or "Nội dung", "max": 10.0}]
-    return [{"criterion": "Nội dung", "max": 10.0}]
+            if not line.strip():
+                continue
+            match = re.fullmatch(
+                r"\s*(.+?)\s*[-:]\s*([+-]?\d+(?:[.,]\d+)?)\s*(?:điểm|đ)?\s*",
+                line, flags=re.IGNORECASE,
+            )
+            if not match:
+                raise ValueError("Invalid rubric line")
+            items.append({"criterion": match[1], "max": match[2].replace(",", ".")})
+        rubric = items
+    if not isinstance(rubric, list) or not rubric:
+        raise ValueError("A nonempty rubric is required")
+    parsed = []
+    seen = set()
+    for item in rubric:
+        if not isinstance(item, dict) or not isinstance(item.get("criterion"), str):
+            raise ValueError("A criterion name is required")
+        name = item["criterion"].strip()
+        key = criterion_key(name)
+        maximum = item.get("max")
+        if not key or key in seen or isinstance(maximum, bool):
+            raise ValueError("Invalid or duplicate criterion")
+        maximum = float(maximum)
+        if not math.isfinite(maximum) or maximum <= 0:
+            raise ValueError("Invalid maximum points")
+        seen.add(key)
+        parsed.append({"criterion": name, "max": maximum})
+    if not math.isfinite(sum(item["max"] for item in parsed)):
+        raise ValueError("Invalid total points")
+    return parsed
 
 
 def validated_rubric(rubric: Any) -> list[dict]:
     try:
-        parsed = parse_rubric(rubric)
-        if all(math.isfinite(item["max"]) and item["max"] > 0 for item in parsed):
-            return parsed
+        return parse_rubric(rubric)
     except (TypeError, ValueError, OverflowError):
         pass
-    raise HTTPException(422, "Điểm tối đa trong barem phải là số dương hợp lệ.")
+    raise HTTPException(
+        422, "Barem cần ít nhất một tiêu chí, tên không trùng và điểm là số dương hợp lệ. "
+        "Mỗi dòng nhập theo dạng: Tên tiêu chí - số điểm.",
+    )
 
 
 class EssayService:
@@ -70,20 +96,44 @@ class EssayService:
             and len(parsed["scores"]) == len(rubric)
             and all(isinstance(score, dict) for score in parsed["scores"])
         ):
+            by_criterion = {}
+            expected = {criterion_key(item["criterion"]) for item in rubric}
+            for score in parsed["scores"]:
+                name = score.get("criterion")
+                if not isinstance(name, str):
+                    break
+                key = criterion_key(name)
+                if key not in expected or key in by_criterion:
+                    break
+                by_criterion[key] = score
+            if by_criterion.keys() != expected:
+                raise HTTPException(503, "AI chưa trả đủ điểm theo đúng tiêu chí. Hãy thử chấm lại.")
             scores = []
-            for s, r in zip(parsed["scores"], rubric):
+            evidence = evidence_text(essay_text)
+            for r in rubric:
+                s = by_criterion[criterion_key(r["criterion"])]
                 raw_score = s.get("score")
+                if isinstance(raw_score, bool):
+                    break
                 try:
                     score_val = float(raw_score)
                 except (TypeError, ValueError, OverflowError):
                     break
                 if not (0 <= score_val <= r["max"]):
                     break
+                quote = s.get("quote", "")
+                if not isinstance(quote, str):
+                    break
+                normalized_quote = evidence_text(quote)
+                if (score_val > 0 and not normalized_quote) or (
+                    normalized_quote and normalized_quote not in evidence
+                ):
+                    break
                 scores.append({
                     "criterion": r["criterion"],
                     "score": score_val,
                     "max": r["max"],
-                    "quote": (str(s.get("quote") or ""))[:300],
+                    "quote": quote[:300],
                     "feedback": str(s.get("feedback") or ""),
                 })
             if len(scores) == len(rubric):

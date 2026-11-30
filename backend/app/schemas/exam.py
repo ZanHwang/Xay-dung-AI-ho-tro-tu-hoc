@@ -114,6 +114,8 @@ class PageReading(BaseModel):
     page: int
     readable: bool
     text: str
+    ocr_version: int = 0
+    reading_note: str = Field(default="", max_length=1000)
     choices: list[ObservedChoice] = Field(default_factory=list, max_length=50)
 
 

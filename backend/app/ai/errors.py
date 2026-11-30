@@ -7,7 +7,11 @@ QUOTA_MESSAGE = "Tài khoản AI đã hết hạn mức (OpenAI). Vui lòng báo
 AUTH_MESSAGE = "Khóa AI (OpenAI) không hợp lệ. Vui lòng báo quản trị viên."
 
 
-class AIAccountError(RuntimeError):
+class AIServiceError(RuntimeError):
+    """The AI service is unavailable, rather than the input being unreadable."""
+
+
+class AIAccountError(AIServiceError):
     """The OpenAI account itself cannot serve calls (no quota left, bad key):
     retrying is pointless, and every following call fails the same way."""
 

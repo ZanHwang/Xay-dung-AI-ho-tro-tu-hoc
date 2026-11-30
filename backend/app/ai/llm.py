@@ -336,8 +336,8 @@ giảng cho người mới học. Mở đầu bằng 1 câu lưu ý ngắn là n
         """Ask the LLM to score an essay strictly against a barem (rubric).
 
         Returns the raw parsed {"scores": [...], "total", "max_total",
-        "overall"} object, or None when the response is unusable (the caller
-        then falls back to 60% of each criterion)."""
+        "overall"} object, or None when the response is unusable. The caller
+        validates the result and rejects invalid scores without saving."""
         user_prompt = (
             f"ĐỀ: {prompt}\n"
             f"BAREM: {rubric_json}\n"
@@ -348,7 +348,9 @@ giảng cho người mới học. Mở đầu bằng 1 câu lưu ý ngắn là n
             system_prompt=(
                 "Bạn là giáo viên chấm tự luận. Chỉ trả JSON, không giải thích: "
                 "{scores:[{criterion, score, max, quote, feedback}], total, max_total, overall}. "
-                "Trích quote đúng câu trong bài làm. Chấm chặt theo barem."
+                "Trả đúng một mục cho mỗi tiêu chí, giữ nguyên tên criterion trong barem, không thêm hoặc bỏ tiêu chí. "
+                "Với điểm lớn hơn 0, quote bắt buộc là một đoạn nguyên văn trong bài làm. "
+                "Nếu cho 0 điểm và không có bằng chứng, dùng quote rỗng. Chấm chặt theo barem."
             ),
             temperature=0.1,
             max_tokens=1500,

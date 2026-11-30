@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     # figure inspection). Must support images - gpt-4o-mini does, and it is
     # the cheapest vision-capable model in the GPT-4o family.
     vision_model: str = "gpt-4o-mini"
+    # Prefer image OCR for exam uploads, retaining selectable PDF text as a fallback.
+    exam_handwriting_enabled: bool = True
     # How many OCR / figure-caption calls one document runs at once. The
     # account allows 2,000,000 tokens/minute; one scanned page is ~37,000 with
     # gpt-4o-mini, so 4 at a time stays under it while leaving room for chat.

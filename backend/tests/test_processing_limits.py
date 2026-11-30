@@ -13,7 +13,7 @@ from starlette.datastructures import Headers, UploadFile
 from app.ai import embedding as embedding_module
 from app.ai import vision
 from app.ai.embedding import EmbeddingProvider
-from app.ai.errors import AIAccountError, QUOTA_MESSAGE
+from app.ai.errors import AIAccountError, AIServiceError, QUOTA_MESSAGE
 from app.ai.qdrant_store import QdrantStore
 from app.config import settings
 from app.services import document_service, quiz_service
@@ -79,6 +79,28 @@ def test_query_time_figure_look_just_returns_nothing_without_quota(monkeypatch):
 
 def test_the_ocr_prompt_asks_for_figure_lines():
     assert vision.FIGURE_LINE in vision.OCR_PROMPT
+
+
+def test_exam_requires_a_key_before_calling_the_ai(monkeypatch):
+    monkeypatch.setattr(settings, "openai_api_key", "")
+
+    def unexpected_client(*args, **kwargs):
+        raise AssertionError("Missing credentials must not make an AI request.")
+
+    monkeypatch.setattr(vision.httpx, "AsyncClient", unexpected_client)
+    with pytest.raises(AIAccountError, match="OPENAI_API_KEY"):
+        asyncio.run(vision.exam_json("Đọc bài làm", b"jpeg"))
+
+
+@pytest.mark.parametrize("reply,message,attempts", [
+    (QUOTA, "hết hạn mức", 1), ((401, {}), "không hợp lệ", 1),
+    ((503, {}), "Dịch vụ AI", 3),
+])
+def test_exam_surfaces_ai_failures_instead_of_an_unreadable_page(monkeypatch, reply, message, attempts):
+    state = openai(monkeypatch, vision, [reply])
+    with pytest.raises(AIServiceError, match=message):
+        asyncio.run(vision.exam_json("Đọc bài làm", b"jpeg"))
+    assert len(state["requests"]) == attempts
 
 
 # ---------------------------------------------------------------- embeddings (VĐ7)

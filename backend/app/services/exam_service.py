@@ -15,7 +15,7 @@ from app.schemas.exam import (
     OfficialOut, PageReading, Question, SubmissionOut, SubmissionSummary, TeacherQuestion,
 )
 from app.services.classes_service import ClassService
-from app.services.exam_grading import analyze_submission, recoverable_choice_marks
+from app.services.exam_grading import EXAM_OCR_VERSION, analyze_submission, recoverable_choice_marks
 from app.services.exam_uploads import ExamPage, ExamUpload, render_uploads
 
 assignment_questions = TypeAdapter(list[TeacherQuestion])
@@ -227,6 +227,7 @@ class ExamService:
         can_reuse = {"exam", "answer"} <= roles and all(page.readable for page in previous.pages)
         if not can_reuse and not previous.review_items:
             can_reuse = bool(recoverable_choice_marks(previous.pages))
+        can_reuse = can_reuse and all(page.ocr_version == EXAM_OCR_VERSION for page in previous.pages)
         return await self._regrade(row, revision, page_readings=previous.pages if can_reuse else None)
 
     async def _regrade(
