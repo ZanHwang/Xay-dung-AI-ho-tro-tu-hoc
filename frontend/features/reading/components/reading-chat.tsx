@@ -25,7 +25,7 @@ import type {
   ReadingSource,
 } from "@/features/reading/services/reading-api";
 import {
-  askReadingQuestion,
+  askReadingQuestionStream,
   listReadingChatHistory,
   appendReadingChatHistory,
   createAnnotation,
@@ -95,6 +95,10 @@ export function ReadingChat({
   const [askError, setAskError] = useState<string | null>(null);
   const [noteText, setNoteText] = useState("");
   const [savingNote, setSavingNote] = useState(false);
+  // While waiting: what the server is doing ("Đang đọc 3 trang scan…",
+  // "Đang tóm tắt 4 phần…"); hidden once the answer starts to appear.
+  const [status, setStatus] = useState("");
+  const [streamingAnswer, setStreamingAnswer] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const sortedAnnotations = useMemo(
@@ -154,28 +158,45 @@ export function ReadingChat({
       { id: `u-${Date.now()}`, role: "user", content: question, timestamp: nowStamp() },
     ]);
     onBusy(true);
+    setStatus("");
+    // The answer appears as it is written: one message, growing.
+    const answerId = `a-${Date.now()}`;
+    let text = "";
+    let figure: string | undefined;
+    let shown = false;
+    const withFigure = (body: string, note?: string) => (note ? `**PHÂN TÍCH HÌNH:** ${note}\n\n${body}` : body);
     try {
-      const result = await askReadingQuestion(documentId, question, [currentPage]);
+      const result = await askReadingQuestionStream(documentId, question, [currentPage], {
+        onStatus: setStatus,
+        onFigure: (note) => { figure = note; },
+        onDelta: (piece) => {
+          text += piece;
+          const content = withFigure(text, figure);
+          if (!shown) {
+            shown = true;
+            setStatus("");
+            setStreamingAnswer(true);
+            onMessages((prev) => [...prev, { id: answerId, role: "assistant", content, figure_note: figure, timestamp: nowStamp() }]);
+          } else {
+            onMessages((prev) => prev.map((m) => (m.id === answerId ? { ...m, content } : m)));
+          }
+        },
+      });
       const isSummary = result.kind === "summary";
       const label = isSummary
         ? `Tóm tắt trang ${(result.pages ?? [])[0]}–${(result.pages ?? [])[1] ?? ""}`
         : undefined;
-      const content = result.figure_note
-        ? `**PHÂN TÍCH HÌNH:** ${result.figure_note}\n\n${result.answer}`
-        : result.answer;
-      onMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: "assistant",
-          content,
-          sources: result.sources,
-          figure_note: result.figure_note ?? undefined,
-          kind: isSummary ? "summary" : undefined,
-          label,
-          timestamp: nowStamp(),
-        },
-      ]);
+      const final: ReadingMessage = {
+        id: answerId,
+        role: "assistant",
+        content: withFigure(result.answer, result.figure_note ?? undefined),
+        sources: result.sources,
+        figure_note: result.figure_note ?? undefined,
+        kind: isSummary ? "summary" : undefined,
+        label,
+        timestamp: nowStamp(),
+      };
+      onMessages((prev) => (shown ? prev.map((m) => (m.id === answerId ? final : m)) : [...prev, final]));
       // Persist the exchange (D2). A summary answer is already saved to the
       // notes panel by the backend; refresh it.
       appendReadingChatHistory(documentId, {
@@ -188,9 +209,13 @@ export function ReadingChat({
       }).catch(() => {});
       if (isSummary) onAnnotationsChanged();
     } catch (err) {
+      // Nothing of a broken answer stays on screen.
+      if (shown) onMessages((prev) => prev.filter((m) => m.id !== answerId));
       setAskError(err instanceof Error ? err.message : "Không trả lời được. Thử lại.");
     } finally {
       onBusy(false);
+      setStatus("");
+      setStreamingAnswer(false);
       listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" });
     }
   }
@@ -247,9 +272,9 @@ export function ReadingChat({
                 <ChatMessage key={m.id} message={toChatModel(m)} onJumpToPage={onJumpToPage} />
               ))
             )}
-            {busy ? (
+            {busy && !streamingAnswer ? (
               <div className="meta flex items-center gap-2" role="status">
-                <Loader2 className="size-4 animate-spin" /> Đang trả lời…
+                <Loader2 className="size-4 animate-spin" /> {status || "Đang trả lời…"}
               </div>
             ) : null}
             {askError ? (

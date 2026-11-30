@@ -30,7 +30,6 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000,http://localhost:5173,http://127.0.0.1:5173,http://127.0.0.1:3000"
 
     # LLM
-    llm_provider: str = "openai"
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"
     # Vision model (OCR of scanned pages, figure captions, and query-time
@@ -42,9 +41,16 @@ class Settings(BaseSettings):
     # gpt-4o-mini, so 4 at a time stays under it while leaving room for chat.
     vision_concurrency: int = 4
 
-    # Conversation memory: how many recent messages are fed to the LLM as
-    # context on each call. Tune via ASK_MEMORY_MESSAGES in .env.
+    # Conversation memory sent with each AI Tutor question (every earlier
+    # message is re-sent and paid for on every turn): at most this many recent
+    # messages AND this many characters in total (~10 exchanges, ~5,300
+    # tokens), older ones dropped first; a single message longer than
+    # ask_memory_message_chars goes in shortened. A new question is at most
+    # chat_message_max_chars (~2.5 A4 pages; longer material belongs in a PDF).
     ask_memory_messages: int = 30
+    ask_memory_chars: int = 16000
+    ask_memory_message_chars: int = 3000
+    chat_message_max_chars: int = 8000
 
     # Embedding (OpenAI, same OPENAI_API_KEY - see app/ai/embedding.py). The
     # dimension must match the Qdrant collection's vectors.
@@ -52,9 +58,12 @@ class Settings(BaseSettings):
     embedding_dimension: int = 768
 
     # Retrieval: chunks scoring below this cosine similarity are dropped as
-    # unrelated (chat with documents, reading view, "Học" lessons). Depends on
-    # the embedding model - retune it after changing models.
-    rag_score_threshold: float = 0.5
+    # unrelated (chat with documents, "Học" lessons; the reading view searches
+    # one document and keeps its best chunks with no cutoff). Depends on the
+    # embedding model - retune it after changing models. Measured with
+    # text-embedding-3-small: relevant questions mostly score 0.35-0.67,
+    # clearly unrelated ones 0.15-0.21 ("thủ đô của Pháp" on a lecture).
+    rag_score_threshold: float = 0.3
 
     class Config:
         env_file = ".env"

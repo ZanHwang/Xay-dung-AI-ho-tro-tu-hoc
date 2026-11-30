@@ -6,6 +6,7 @@ import type {
   ChatImage,
   ChatRequest,
   ChatResponse,
+  ChatStreamHandlers,
   Conversation,
   ChatMessage,
   ConversationListResponse,
@@ -200,6 +201,36 @@ export const chatApi = {
       sources: response.sources,
       new_conversation: response.new_conversation,
       conversation_id: response.message.conversation_id,
+    };
+  },
+
+  /**
+   * Send a message and receive the answer piece by piece. Resolves with the
+   * saved answer; rejects with the server's sentence when it fails (the
+   * question stays saved - send again with retry_message_id).
+   */
+  async streamChat(request: ChatRequest, handlers: ChatStreamHandlers = {}): Promise<{
+    message: ChatMessage;
+    sources: MessageSource[];
+    grounded: boolean;
+  }> {
+    let done: { message: ApiMessage; sources?: MessageSource[]; grounded?: boolean } | null = null;
+    let failure: string | null = null;
+    await httpClient.stream("/conversations/chat/stream", request, ({ event, data }) => {
+      const body = (data ?? {}) as Record<string, unknown>;
+      if (event === "start") handlers.onStart?.(body as Parameters<NonNullable<ChatStreamHandlers["onStart"]>>[0]);
+      else if (event === "status") handlers.onStatus?.(String(body.text ?? ""));
+      else if (event === "delta") handlers.onDelta?.(String(body.text ?? ""));
+      else if (event === "done") done = body as unknown as typeof done;
+      else if (event === "error") failure = String(body.message ?? "") || "Không trả lời được. Bạn thử lại nhé.";
+    });
+    if (failure) throw new Error(failure);
+    const finished = done as { message: ApiMessage; sources?: MessageSource[]; grounded?: boolean } | null;
+    if (!finished) throw new Error("Mất kết nối khi đang trả lời. Bạn thử lại nhé.");
+    return {
+      message: mapMessage(finished.message),
+      sources: finished.sources ?? [],
+      grounded: Boolean(finished.grounded),
     };
   },
 };

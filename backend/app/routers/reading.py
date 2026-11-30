@@ -4,7 +4,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.ai.orchestrator import ai_orchestrator
+from app.database import get_db, get_session_factory
 from app.models import User, ReadingAnnotation
 from app.schemas.reading import (
     ReadingAskRequest,
@@ -18,6 +19,7 @@ from app.schemas.reading import (
 )
 from app.services.reading_service import ReadingService
 from app.utils.security import get_current_user
+from app.utils.sse import stream_events
 
 
 def get_reading_service(db: Session = Depends(get_db)) -> ReadingService:
@@ -41,6 +43,57 @@ async def reading_ask(
     A "summarize" request (or "summarize pages X-Y") is routed to the
     summarization engine and returns `kind="summary"` + the page range."""
     return await service.ask(document_id, current_user, data)
+
+
+@router.post("/{document_id}/ask/stream")
+async def reading_ask_stream(
+    document_id: UUID,
+    data: ReadingAskRequest,
+    current_user: User = Depends(get_current_user),
+    session_factory=Depends(get_session_factory),
+):
+    """Same as /ask, the answer piece by piece (server-sent events):
+    `status` {text} while scanned pages / figures / parts are read,
+    `figure` {figure_note} when a figure was looked at, `delta` {text}, then
+    `done` {answer, sources, figure_note, kind, pages} - or `error` {message}.
+    A summary is also saved to the notes panel, as with /ask."""
+    user_id = current_user.id
+
+    async def work(emit) -> None:
+        # Its own DB session: the request's one is closed before a streamed
+        # body runs.
+        db = session_factory()
+        try:
+            service = ReadingService(db)
+            user = db.get(User, user_id)
+            document = service.ready_document(document_id, user_id)
+
+            async def on_status(text: str) -> None:
+                await emit("status", {"text": text})
+
+            rng = await service.summary_range(document, data)
+            figure_note = None
+            if rng is not None:
+                await on_status(f"Đang tóm tắt trang {rng[0]}–{rng[1]}…")
+                prepared = await service.prepare_summary_answer(document, rng, on_status)
+            else:
+                prepared, figure_note = await service.prepare_ask(document, user, data, on_status)
+                if figure_note:
+                    await emit("figure", {"figure_note": figure_note})
+            pieces = []
+            async for piece in ai_orchestrator.answer_stream(prepared):
+                pieces.append(piece)
+                await emit("delta", {"text": piece})
+            answer = "".join(pieces)
+            if rng is not None:
+                result = service.save_summary(document_id, user, rng, answer)
+            else:
+                result = {"answer": answer, "sources": prepared.sources or [], "figure_note": figure_note}
+            await emit("done", result)
+        finally:
+            db.close()
+
+    return stream_events(work)
 
 
 @router.post("/{document_id}/summarize", response_model=ReadingSummarizeResponse)

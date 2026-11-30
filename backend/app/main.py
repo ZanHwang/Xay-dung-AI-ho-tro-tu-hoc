@@ -1,6 +1,8 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from app.ai.errors import AIAccountError, AIUnavailableError
 from sqlalchemy.orm import sessionmaker
 from app.config import settings
 from app.database import engine, Base
@@ -70,6 +72,8 @@ async def _lifespan(app: FastAPI):
             "Stuck-document recovery skipped at startup: %s", exc
         )
     yield
+    from app.ai.llm import close_http_client
+    await close_http_client()
 
 
 app = FastAPI(
@@ -87,6 +91,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(AIAccountError)
+@app.exception_handler(AIUnavailableError)
+async def _ai_error(_request: Request, exc: Exception) -> JSONResponse:
+    """Any AI call that could not be served - out of quota, bad key, still
+    failing after retries - reaches the user as one clear sentence (503),
+    never as a made-up answer or a bare 500."""
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
 @app.get("/")

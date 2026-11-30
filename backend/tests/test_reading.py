@@ -187,7 +187,7 @@ def test_ask_happy_path(client, auth_headers, user_doc, monkeypatch):
     assert data["sources"] and data["sources"][0]["page"] == "3"
 
 
-def test_ask_502_on_placeholder(client, auth_headers, user_doc, monkeypatch):
+def test_ask_503_when_ai_unavailable(client, auth_headers, user_doc, monkeypatch):
     from app.ai.rag import RAGPipeline
     from app.services import reading_service as rs
 
@@ -205,7 +205,8 @@ def test_ask_502_on_placeholder(client, auth_headers, user_doc, monkeypatch):
         ]
 
     async def fake_generate(prompt, system_prompt=None, **kw):
-        return "[Placeholder] Đây là câu trả lời mẫu."
+        from app.ai.errors import AIUnavailableError
+        raise AIUnavailableError()
 
     monkeypatch.setattr(RAGPipeline, "search_documents", fake_search)
     monkeypatch.setattr(rs.llm_manager, "generate", fake_generate)
@@ -215,7 +216,8 @@ def test_ask_502_on_placeholder(client, auth_headers, user_doc, monkeypatch):
         json={"question": "ABC là gì?"},
         headers=auth_headers,
     )
-    assert r.status_code == 502
+    assert r.status_code == 503
+    assert "thử lại" in r.json()["detail"]
 
 
 def test_ask_not_ready_409(client, auth_headers, user_doc):

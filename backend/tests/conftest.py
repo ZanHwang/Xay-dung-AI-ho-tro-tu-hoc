@@ -52,4 +52,5 @@ def no_external_ai(monkeypatch):
         raise AssertionError("Tests must mock AI calls")
 
     monkeypatch.setattr(OpenAIProvider, "generate", blocked)
+    monkeypatch.setattr(OpenAIProvider, "generate_stream", blocked)
     monkeypatch.setattr(EmbeddingProvider, "embed", blocked)

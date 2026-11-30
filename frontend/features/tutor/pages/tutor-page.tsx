@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { searchKey, type Subject } from "@/features/subjects/types";
 import { ChatMessage } from "@/features/tutor/components/chat-message";
-import type { ConversationsController } from "../hooks/use-conversations";
+import { MAX_QUESTION_CHARS, QUESTION_TOO_LONG, type ConversationsController } from "../hooks/use-conversations";
 import { ChatImageView } from "../components/chat-image";
 import { ChatMediaControls } from "../components/chat-media-controls";
 import { validateChatAttachments } from "../services/chat-attachments";
@@ -69,6 +69,7 @@ export function TutorPage({ subjects, chats, onCreateQuiz, isVisible }: Props) {
 
   async function send(text = input) {
     if (!chats.ready || pending || (!text.trim() && !files.length)) return;
+    if (text.trim().length > MAX_QUESTION_CHARS) return; // the notice above the box says why
     const result = await chats.send(active?.id ?? null, text, subjects, files);
     if (!result) return;
     setDrafts((current) => ({ ...current, [draftKey]: "" }));
@@ -180,8 +181,19 @@ export function TutorPage({ subjects, chats, onCreateQuiz, isVisible }: Props) {
               <p className="sub">Bạn muốn tìm hiểu điều gì?</p>
             )}
             {active?.messages.map((message) => <ChatMessage key={message.id} message={message} />)}
-            {pending && <p role="status" className="meta" style={{ color: "var(--accent-strong)" }}>TuHoc đang suy nghĩ...</p>}
-            {chats.errors[pendingKey] && <p role="alert" className="meta" style={{ color: "var(--error)" }}>{chats.errors[pendingKey]}</p>}
+            {pending && !chats.isStreaming(pendingKey) && (
+              <p role="status" className="meta" style={{ color: "var(--accent-strong)" }}>
+                {chats.statuses[pendingKey] || "TuHoc đang suy nghĩ..."}
+              </p>
+            )}
+            {chats.errors[pendingKey] && (
+              <div role="alert" className="meta" style={{ color: "var(--error)", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span>{chats.errors[pendingKey]}</span>
+                {active && chats.canRetry(active.id) && !pending ? (
+                  <Button size="sm" variant="outline" onClick={() => void chats.retry(active.id)}>Gửi lại</Button>
+                ) : null}
+              </div>
+            )}
             {chats.errors.cleanup && <p role="alert" className="meta" style={{ color: "var(--error)" }}>{chats.errors.cleanup}</p>}
             <div ref={bottom} />
           </div>
@@ -210,6 +222,11 @@ export function TutorPage({ subjects, chats, onCreateQuiz, isVisible }: Props) {
               </div>
             )}
             {mediaErrors[draftKey] && <p role="alert" className="meta" style={{ color: "var(--error)", marginBottom: 8 }}>{mediaErrors[draftKey]}</p>}
+            {input.trim().length > MAX_QUESTION_CHARS && (
+              <p role="alert" className="meta" style={{ color: "var(--error)", marginBottom: 8 }}>
+                {QUESTION_TOO_LONG} (hiện có {input.trim().length.toLocaleString("vi-VN")} ký tự)
+              </p>
+            )}
             {isVisible && (
               <ChatMediaControls
                 key={draftKey}

@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database import get_db
 from app.schemas.path import ContinueTopicResponse, DocumentTopicGroup, TopicLessonResponse
 from app.schemas.quiz import QuizWithQuestionsResponse
@@ -99,7 +100,7 @@ async def get_topic_chat_history(
 
 
 class AskTopicContent(BaseModel):
-    content: str = Field(..., min_length=1)
+    content: str = Field(..., min_length=1, max_length=settings.chat_message_max_chars)
 
 
 @router.post("/{subject_id}/path/documents/{document_id}/topics/{topic}/ask", response_model=ChatResponse)

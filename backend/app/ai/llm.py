@@ -1,7 +1,15 @@
-from typing import Optional, Dict, Any, List
-import httpx
+from typing import Optional, Dict, Any, List, AsyncIterator, Tuple
+import asyncio
+import base64
 import json
+import logging
+
+import httpx
+
+from app.ai.errors import AIAccountError, AIUnavailableError, MISSING_KEY_MESSAGE, account_error
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 # Note on math: the frontend renders math via remark-math + katex, but ONLY
 # when the model wraps formulas in $...$ (inline) or $$...$$ (display). A bare
@@ -15,106 +23,234 @@ MATH_RULE = (
 )
 
 
-class LLMProvider:
-    """Abstract LLM provider interface."""
+OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
+# Transient failures worth another try (not 401 / insufficient_quota - see
+# errors.account_error, those raise AIAccountError at once).
+_RETRYABLE_STATUS = {408, 409, 429, 500, 502, 503, 504}
+_ATTEMPTS = 3
+_BACKOFF_CAP_SECONDS = 10.0
+# Connecting should be quick; a long answer (4000 tokens) can take ~1 min to
+# write, so reading gets room to finish instead of being cut at 60 s.
+_TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 
-    async def generate(self, prompt: str, **kwargs) -> str:
-        raise NotImplementedError
+_client: Optional[httpx.AsyncClient] = None
 
 
-class OpenAIProvider(LLMProvider):
-    """OpenAI GPT provider."""
+def _http() -> httpx.AsyncClient:
+    """One shared connection pool for every chat call (no new TLS handshake
+    per call). Closed on shutdown by close_http_client (main.py)."""
+    global _client
+    if _client is None or _client.is_closed:
+        _client = httpx.AsyncClient(timeout=_TIMEOUT)
+    return _client
+
+
+async def close_http_client() -> None:
+    global _client
+    if _client is not None and not _client.is_closed:
+        await _client.aclose()
+    _client = None
+
+
+def _wait_seconds(attempt: int, response: Optional[httpx.Response]) -> float:
+    """Retry-After when OpenAI sends one, else 2s, 4s; capped."""
+    if response is not None:
+        try:
+            return min(float(response.headers.get("Retry-After", "")), _BACKOFF_CAP_SECONDS)
+        except ValueError:
+            pass
+    return min(2.0 ** attempt, _BACKOFF_CAP_SECONDS)
+
+
+class OpenAIProvider:
+    """OpenAI chat completions. Never returns a made-up answer: a call that
+    cannot be served raises AIAccountError (no quota, bad/missing key) or
+    AIUnavailableError (still failing after retries)."""
 
     def __init__(self):
-        self.api_key = settings.openai_api_key
         self.model = settings.openai_model
-        if settings.llm_provider == "groq":
-            self.api_url = "https://api.groq.com/openai/v1/chat/completions"
-        else:
-            self.api_url = "https://api.openai.com/v1/chat/completions"
 
-    async def generate(self, prompt: str, **kwargs) -> str:
-        """Generate response using OpenAI API."""
-        if not self.api_key:
-            return self._mock_response(prompt)
+    def _headers(self) -> Dict[str, str]:
+        if not settings.openai_api_key:
+            raise AIAccountError(MISSING_KEY_MESSAGE)
+        return {"Authorization": f"Bearer {settings.openai_api_key}", "Content-Type": "application/json"}
 
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json"
-        }
-
-        # messages: full multi-turn list when LLMManager passes one
-        # (proper OpenAI roles); fall back to a single user message.
-        data = {
+    def _payload(self, prompt: str, kwargs: Dict[str, Any], stream: bool) -> Dict[str, Any]:
+        payload = {
             "model": self.model,
+            # messages: full multi-turn list when LLMManager passes one
+            # (proper OpenAI roles); else a single user message.
             "messages": kwargs.get("messages") or [{"role": "user", "content": prompt}],
             "temperature": kwargs.get("temperature", 0.7),
             # 4000 tokens (~3000 words): enough for fuller, multi-step
             # explanations. gpt-4o-mini allows up to 16k output tokens.
-            "max_tokens": kwargs.get("max_tokens", 4000)
+            "max_tokens": kwargs.get("max_tokens", 4000),
         }
+        if stream:
+            payload["stream"] = True
+        return payload
 
-        async with httpx.AsyncClient() as client:
+    async def generate(self, prompt: str, **kwargs) -> str:
+        headers = self._headers()
+        payload = self._payload(prompt, kwargs, stream=False)
+        response: Optional[httpx.Response] = None
+        for attempt in range(1, _ATTEMPTS + 1):
+            response = None
             try:
-                response = await client.post(
-                    self.api_url,
-                    headers=headers,
-                    json=data,
-                    timeout=60.0
-                )
-                response.raise_for_status()
-                result = response.json()
-                return result["choices"][0]["message"]["content"]
-            except httpx.HTTPError:
-                return self._mock_response(prompt)
+                response = await _http().post(OPENAI_CHAT_URL, headers=headers, json=payload)
+            except httpx.RequestError as exc:  # timeout / connection reset: retried
+                logger.warning("OpenAI call failed (attempt %d): %s", attempt, exc)
+            if response is not None:
+                problem = account_error(response)
+                if problem is not None:
+                    raise problem
+                if response.status_code < 400:
+                    break
+                logger.warning("OpenAI answered %d (attempt %d)", response.status_code, attempt)
+                if response.status_code not in _RETRYABLE_STATUS:
+                    raise AIUnavailableError()
+            if attempt < _ATTEMPTS:
+                await asyncio.sleep(_wait_seconds(attempt, response))
+        if response is None or response.status_code >= 400:
+            raise AIUnavailableError()
+        try:
+            content = response.json()["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, ValueError, TypeError):
+            raise AIUnavailableError()
+        if not content or not content.strip():
+            raise AIUnavailableError()
+        return content
 
-    def _mock_response(self, prompt: str) -> str:
-        """Mock response when API key is not set."""
-        return (
-            "[Placeholder] Đây là câu trả lời mẫu.\n\n"
-            f"Câu hỏi của bạn: {prompt[:100]}...\n\n"
-            "Vui lòng cấu hình API key để sử dụng AI thực sự."
-        )
+    async def generate_stream(self, prompt: str, **kwargs) -> AsyncIterator[str]:
+        """Yield the answer piece by piece as OpenAI writes it. Retried like
+        generate() only while nothing has been yielded yet - once text has
+        reached the caller, a failure raises AIUnavailableError instead of
+        starting the answer over."""
+        headers = self._headers()
+        payload = self._payload(prompt, kwargs, stream=True)
+        started = False
+        for attempt in range(1, _ATTEMPTS + 1):
+            failed: Optional[httpx.Response] = None
+            try:
+                async with _http().stream("POST", OPENAI_CHAT_URL, headers=headers, json=payload) as response:
+                    if response.status_code >= 400:
+                        await response.aread()
+                        problem = account_error(response)
+                        if problem is not None:
+                            raise problem
+                        logger.warning("OpenAI answered %d (attempt %d)", response.status_code, attempt)
+                        if response.status_code not in _RETRYABLE_STATUS:
+                            raise AIUnavailableError()
+                        failed = response
+                    else:
+                        async for line in response.aiter_lines():
+                            if not line.startswith("data:"):
+                                continue
+                            data = line[5:].strip()
+                            if data == "[DONE]":
+                                break
+                            try:
+                                piece = json.loads(data)["choices"][0]["delta"].get("content")
+                            except (KeyError, IndexError, ValueError, TypeError, AttributeError):
+                                continue
+                            if piece:
+                                started = True
+                                yield piece
+                        if not started:
+                            raise AIUnavailableError()
+                        return
+            except httpx.RequestError as exc:
+                logger.warning("OpenAI stream failed (attempt %d): %s", attempt, exc)
+                if started:
+                    raise AIUnavailableError()
+            if attempt < _ATTEMPTS:
+                await asyncio.sleep(_wait_seconds(attempt, failed))
+        raise AIUnavailableError()
+
+
+def _user_content(prompt: str, images: Optional[List[Tuple[bytes, str]]]) -> Any:
+    """The user turn: plain text, or text + images at LOW detail (~85 base
+    tokens each; the answer gets the images' full transcript as text, the
+    picture only for layout - see chat_service image handling)."""
+    if not images:
+        return prompt
+    parts: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
+    for data, mime in images:
+        parts.append({
+            "type": "image_url",
+            "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}", "detail": "low"},
+        })
+    return parts
 
 
 class LLMManager:
     """Manager for LLM providers."""
 
     def __init__(self):
-        self._provider = None
+        self._provider: Optional[OpenAIProvider] = None
 
     @property
-    def provider(self) -> LLMProvider:
+    def provider(self) -> OpenAIProvider:
         if self._provider is None:
             self._provider = OpenAIProvider()
         return self._provider
+
+    @staticmethod
+    def _build(
+        prompt: str,
+        system_prompt: Optional[str],
+        history: Optional[List[Dict[str, Any]]],
+        images: Optional[List[Tuple[bytes, str]]],
+        kwargs: Dict[str, Any],
+    ) -> Tuple[str, Dict[str, Any]]:
+        """Builds a proper OpenAI `messages` array: [system?, ...history, user].
+        Without history or images, keeps the legacy single user message built
+        from `system_prompt + prompt` so those callers behave as before."""
+        if history or images:
+            messages: List[Dict[str, Any]] = []
+            if system_prompt:
+                messages.append({"role": "system", "content": system_prompt})
+            messages.extend(history or [])
+            messages.append({"role": "user", "content": _user_content(prompt, images)})
+            return prompt, {**kwargs, "messages": messages}
+        full_prompt = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
+        return full_prompt, kwargs
 
     async def generate(
         self,
         prompt: str,
         system_prompt: Optional[str] = None,
-        history: Optional[List[Dict[str, str]]] = None,
+        history: Optional[List[Dict[str, Any]]] = None,
+        images: Optional[List[Tuple[bytes, str]]] = None,
         **kwargs
     ) -> str:
-        """Generate response with optional system prompt and multi-turn history.
+        """The whole answer at once. Raises AIAccountError / AIUnavailableError
+        instead of ever returning a placeholder."""
+        text, call_kwargs = self._build(prompt, system_prompt, history, images, kwargs)
+        return await self.provider.generate(text, **call_kwargs)
 
-        Builds a proper OpenAI `messages` array: [system?, ...history, user].
-        When `history` is omitted (or empty), falls back to the legacy single
-        user message built from `system_prompt + prompt` so callers that do
-        not pass history behave exactly as before.
-        """
-        if history:
-            messages: List[Dict[str, Any]] = []
-            if system_prompt:
-                messages.append({"role": "system", "content": system_prompt})
-            messages.extend(history)
-            messages.append({"role": "user", "content": prompt})
-            return await self.provider.generate(prompt, messages=messages, **kwargs)
+    async def generate_stream(
+        self,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        history: Optional[List[Dict[str, Any]]] = None,
+        images: Optional[List[Tuple[bytes, str]]] = None,
+        **kwargs
+    ) -> AsyncIterator[str]:
+        """Like generate(), piece by piece (see OpenAIProvider.generate_stream)."""
+        text, call_kwargs = self._build(prompt, system_prompt, history, images, kwargs)
+        async for piece in self.provider.generate_stream(text, **call_kwargs):
+            yield piece
 
-        full_prompt = prompt
-        if system_prompt:
-            full_prompt = f"{system_prompt}\n\n{prompt}"
-        return await self.provider.generate(full_prompt, **kwargs)
+    async def _generate_or_empty(self, prompt: str, **kwargs) -> str:
+        """For the quiz / topic / grading helpers below: an AI failure gives
+        "" so each keeps its existing "unusable answer" fallback (they are
+        reviewed separately - region 3/4)."""
+        try:
+            return await self.generate(prompt, **kwargs)
+        except (AIAccountError, AIUnavailableError) as exc:
+            logger.warning("AI call failed, helper falls back: %s", exc)
+            return ""
 
     async def generate_quiz(
         self,
@@ -149,7 +285,7 @@ Trả lời theo format JSON như sau:
         if context:
             prompt = f"Dựa trên nội dung sau:\n{context}\n\n{prompt}"
 
-        response = await self.generate(prompt)
+        response = await self._generate_or_empty(prompt)
 
         # Try to parse JSON from response
         try:
@@ -216,7 +352,7 @@ Câu hỏi: {question.get('question_text')}
 
 Trả lời JSON ngắn gọn: {{"ok": true|false, "reason": "lý do"}}
 Chỉ trả lời JSON, không kèm văn bản khác."""
-        response = await self.generate(prompt)
+        response = await self._generate_or_empty(prompt)
         verdict = self._parse_json_object(response) or {}
         ok = bool(verdict.get("ok"))
         reason = str(verdict.get("reason") or "").strip()
@@ -251,7 +387,7 @@ Chỉ trả lời JSON, không kèm văn bản khác."""
 
 Trả lời JSON: {{"topics": ["chủ đề 1", "chủ đề 2", ...]}}
 Chỉ trả lời JSON. Nếu không có chủ đề nào thực sự mới, trả {{"topics": []}}."""
-        response = await self.generate(prompt)
+        response = await self._generate_or_empty(prompt)
         parsed = self._parse_json_object(response) or {}
         topics = parsed.get("topics") or []
         result: List[str] = []
@@ -301,7 +437,7 @@ Giữ nguyên văn từng chủ đề (không đổi chữ, không bỏ sót, kh
 
 Trả lời JSON: {{"topics": ["chủ đề theo đúng thứ tự", ...]}}
 Chỉ trả lời JSON."""
-        response = await self.generate(prompt)
+        response = await self._generate_or_empty(prompt)
         parsed = self._parse_json_object(response) or {}
         topics = parsed.get("topics")
         if not isinstance(topics, list):
@@ -343,7 +479,7 @@ giảng cho người mới học. Mở đầu bằng 1 câu lưu ý ngắn là n
             f"BAREM: {rubric_json}\n"
             f"BÀI LÀM:\n{essay}"
         )
-        response = await self.generate(
+        response = await self._generate_or_empty(
             user_prompt,
             system_prompt=(
                 "Bạn là giáo viên chấm tự luận. Chỉ trả JSON, không giải thích: "

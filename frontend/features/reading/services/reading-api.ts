@@ -6,6 +6,7 @@
  * of truth for fetch + Bearer wiring.
  */
 import { buildUrl, buildAuthHeaders, parseErrorFromResponse } from "@/features/subjects/services/document-api";
+import { httpClient } from "@/services/http-client";
 import type { MessageSource } from "@/features/tutor/types";
 
 // Reuse the exact MessageSource type already defined in tutor/types.ts so the
@@ -87,6 +88,37 @@ export async function askReadingQuestion(
       body: JSON.stringify({ question, context_pages: contextPages ?? undefined }),
     },
   );
+}
+
+/**
+ * Same as askReadingQuestion, with the answer shown as it is written:
+ * `onStatus` while scanned pages / figures / parts are read, `onFigure` when
+ * a figure was looked at, `onDelta` for each piece. Resolves with the whole
+ * result (a summary is already saved to the notes panel by the server).
+ */
+export async function askReadingQuestionStream(
+  documentId: string,
+  question: string,
+  contextPages: number[] | undefined,
+  handlers: { onStatus?: (text: string) => void; onFigure?: (note: string) => void; onDelta?: (text: string) => void },
+): Promise<ReadingAskResult> {
+  let result: ReadingAskResult | null = null;
+  let failure: string | null = null;
+  await httpClient.stream(
+    `/reading/${encodeURIComponent(documentId)}/ask/stream`,
+    { question, context_pages: contextPages ?? undefined },
+    ({ event, data }) => {
+      const body = (data ?? {}) as Record<string, unknown>;
+      if (event === "status") handlers.onStatus?.(String(body.text ?? ""));
+      else if (event === "figure") handlers.onFigure?.(String(body.figure_note ?? ""));
+      else if (event === "delta") handlers.onDelta?.(String(body.text ?? ""));
+      else if (event === "done") result = body as unknown as ReadingAskResult;
+      else if (event === "error") failure = String(body.message ?? "") || "Không trả lời được. Thử lại.";
+    },
+  );
+  if (failure) throw new Error(failure);
+  if (!result) throw new Error("Mất kết nối khi đang trả lời. Thử lại.");
+  return result;
 }
 
 // ---------------------------------------------------------------------------

@@ -7,7 +7,15 @@ import { chatApi, getDemoConversations } from "../services/chat-api";
 import { classifyQuestion, titleFromQuestion } from "../services/classify-question";
 import { removeChatImages } from "../services/chat-images";
 import { saveChatAttachments } from "../services/chat-attachments";
-import type { ChatImage, ChatMessage, Conversation, MessageSource } from "../types";
+import { documentApi, waitForDocumentIndexed } from "@/features/subjects/services/document-api";
+import type { ChatImage, ChatMessage, ChatRequest, Conversation } from "../types";
+
+/** Longest question the server accepts (every earlier message is re-sent with
+ * each later question; longer material belongs in an attached PDF). */
+export const MAX_QUESTION_CHARS = 8000;
+export const QUESTION_TOO_LONG = "Câu hỏi tối đa 8.000 ký tự (khoảng 2,5 trang). Nội dung dài hơn, bạn hãy đính kèm file PDF.";
+
+const nowTime = () => new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
 
 /**
  * @param userId Scopes the localStorage key so chat history doesn't leak
@@ -115,11 +123,95 @@ export function useConversations(userId: string) {
     }
   }
 
+  /** Retry data per conversation, kept after a failed answer ("Gửi lại"). */
+  const retries = useRef<Record<string, { request: ChatRequest; userMessageId?: string }>>({});
+  const [retryable, setRetryable] = useState<string[]>([]);
+  const [statuses, setStatuses] = useState<Record<string, string>>({});
+  const [streaming, setStreaming] = useState<string[]>([]);
+  const setStatus = (id: string, text: string) => setStatuses((current) => ({ ...current, [id]: text }));
+
+  function markRetry(id: string, info: { request: ChatRequest; userMessageId?: string } | null) {
+    if (info) retries.current[id] = info;
+    else delete retries.current[id];
+    setRetryable(Object.keys(retries.current));
+  }
+
+  function buildRequest(conversation: Conversation, question: string, files: ChatImage[], isNew: boolean): ChatRequest {
+    return {
+      conversation_id: conversation.id,
+      content: question,
+      subject_id: conversation.subjectId ?? undefined,
+      mode: "chat",
+      ...(files.length ? { attachment_ids: files.map((file) => file.id) } : {}),
+      // A new conversation is named on the server too, so search finds it.
+      ...(isNew ? { title: conversation.title } : {}),
+    };
+  }
+
+  /**
+   * Ask the server for the answer and show it as it is written. Returns the
+   * conversation's id (the server's, once it has one). On failure nothing is
+   * kept of the partial answer, and "Gửi lại" is offered.
+   */
+  async function streamAnswer(localId: string, request: ChatRequest): Promise<string> {
+    let id = localId;
+    const answerId = `a-${crypto.randomUUID()}`;
+    let text = "";
+    let shown = false;
+    markRetry(id, { request });
+    try {
+      const result = await chatApi.streamChat(request, {
+        onStart: (start) => {
+          if (start.conversation_id !== id) {
+            store.updateConversationId(id, start.conversation_id);
+            delete retries.current[id];
+            inFlight.current.add(start.conversation_id);
+            setPending([...inFlight.current]);
+            id = start.conversation_id;
+          }
+          markRetry(id, { request: { ...request, conversation_id: id }, userMessageId: start.user_message_id });
+        },
+        onStatus: (status) => setStatus(id, status),
+        onDelta: (piece) => {
+          text += piece;
+          if (!shown) {
+            shown = true;
+            setStatus(id, "");
+            setStreaming((current) => [...current, id]);
+            store.append(id, { id: answerId, role: "assistant", content: text, timestamp: nowTime() });
+          } else {
+            store.updateMessage(id, answerId, { content: text }, false);
+          }
+        },
+      });
+      const final = {
+        content: result.message.content,
+        sources: result.sources.length ? result.sources : undefined,
+        grounded: result.grounded,
+      };
+      if (shown) store.updateMessage(id, answerId, final);
+      else store.append(id, { id: answerId, role: "assistant", timestamp: nowTime(), ...final });
+      markRetry(id, null);
+      return id;
+    } catch (error) {
+      if (shown) store.removeMessage(id, answerId);
+      setErrors((current) => ({ ...current, [id]: error instanceof Error ? error.message : "Không trả lời được. Bạn thử lại nhé." }));
+      return id;
+    } finally {
+      setStatus(id, "");
+      setStreaming((current) => current.filter((item) => item !== id));
+    }
+  }
+
   async function send(id: string | null, text: string, subjects: Subject[], files: File[] = []) {
     const question = text.trim() || (files.length ? "Hỏi về tệp đính kèm" : "");
     const origin = store.getSnapshot();
     const key = id ?? `draft:${origin.draftRevision}`;
     if (!origin.ready || !question || inFlight.current.has(key)) return false;
+    if (question.length > MAX_QUESTION_CHARS) {
+      setErrors((current) => ({ ...current, [key]: QUESTION_TOO_LONG }));
+      return false;
+    }
     if (id === null) {
       if (submittedDraft.current === origin.draftRevision) return false;
     }
@@ -128,6 +220,7 @@ export function useConversations(userId: string) {
     setErrors((current) => ({ ...current, [key]: "" }));
     let images: ChatImage[] = [];
     let accepted = false;
+    let finalId: string | null = null;
     try {
       images = await saveChatAttachments(files);
       const message: ChatMessage = {
@@ -136,8 +229,9 @@ export function useConversations(userId: string) {
         content: question,
         images: images.filter((file) => file.type.startsWith("image/")),
         documents: images.filter((file) => !file.type.startsWith("image/")),
-        timestamp: new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })
+        timestamp: nowTime(),
       };
+      const isNew = id === null;
       if (id === null) {
         const classification = classifyQuestion(question, subjects, origin.draftSubjectId);
         const current = store.getSnapshot();
@@ -153,98 +247,50 @@ export function useConversations(userId: string) {
       accepted = true;
       inFlight.current.add(id); setPending([...inFlight.current]);
 
-      let reply: string;
-      let sourcesFromApi: MessageSource[] = [];
-      // null = unknown (demo/mock replies); true/false = whether documents
-      // were part of the answer pipeline (RAG vs plain chat knowledge).
-      let groundedFromApi: boolean | null = null;
-
       if (isDemoMode) {
-        // Use mock reply in demo mode
+        // No server in demo mode: a canned reply.
         const { generateTutorReply } = await import("../services/tutor.service");
-        reply = await generateTutorReply({
+        const reply = await generateTutorReply({
           conversationId: id,
           subjectId: conversation.subjectId,
           subjectName: subjects.find((subject) => subject.id === conversation.subjectId)?.name,
           messages: conversation.messages,
         });
-      } else {
-        // Use real API
+        store.append(id, { id: crypto.randomUUID(), role: "assistant", content: reply, timestamp: nowTime() });
+        return { conversationId: id, reply };
+      }
+
+      const request = buildRequest(conversation, question, images, isNew);
+      // A PDF attached here is read on the server right after it was
+      // uploaded (same pipeline as subject documents); wait for it, then the
+      // server searches it on this and every later turn of the conversation.
+      const pdfs = images.filter((file) => !file.type.startsWith("image/"));
+      if (pdfs.length) {
+        setStatus(id, "Đang đọc tài liệu…");
         try {
-          // Documents that may ground the answer:
-          //  - files attached to THIS message (uploaded now, conversation-only),
-          //  - the ready documents of the conversation's subject (if any).
-          // When the union is non-empty the backend runs retrieval and treats
-          // the chunks as reference material: related questions are answered
-          // from them (with sources), unrelated ones fall back to general
-          // knowledge - it never blocks a question.
-          let mode: "chat" | "rag" = "chat";
-          const documentIds = new Set<string>();
-
-          const { uploadAndIndexDocument, documentApi } = await import(
-            "@/features/subjects/services/document-api"
-          );
-
-          const documentFiles = files.filter((file) => !file.type.startsWith("image/"));
-          for (const file of documentFiles) {
-            const indexedId = await uploadAndIndexDocument(file);
-            if (indexedId) documentIds.add(indexedId);
-          }
-
-          if (conversation.subjectId) {
-            const docs = await documentApi.list(conversation.subjectId).catch(() => []);
-            for (const doc of docs.filter((d) => d.status === "ready")) documentIds.add(doc.id);
-          }
-
-          if (documentIds.size > 0) mode = "rag";
-
-          const response = await chatApi.sendChat({
-            conversation_id: id,
-            content: question,
-            subject_id: conversation.subjectId ?? undefined,
-            mode,
-            ...(documentIds.size > 0 ? { document_ids: [...documentIds] } : {}),
-            ...(images.length > 0 ? { attachment_ids: images.map((file) => file.id) } : {}),
-          });
-          reply = response.message.content;
-          // Track whether this reply was grounded in retrieved documents so the
-          // UI can show a "Nguồn" line (RAG) vs "không dùng tài liệu" (chat).
-          // The backend returns citations whenever it retrieved anything; the
-          // chosen `mode` tells us which pipeline ran.
-          sourcesFromApi = (response.sources as MessageSource[] | undefined) ?? [];
-          groundedFromApi = documentIds.size > 0 || sourcesFromApi.length > 0;
-
-          // The local store names a new conversation with a client-side UUID;
-          // the backend assigns the real id on first use. Whenever the ids
-          // differ, remap the local conversation to the backend id so every
-          // later turn targets the same server-side record - that is what
-          // gives the AI its history between turns.
-          if (response.conversation_id && response.conversation_id !== id) {
-            store.updateConversationId(id, response.conversation_id);
-            id = response.conversation_id;
-          }
-        } catch (apiError) {
-          console.error("Chat API error:", apiError);
-          // Fallback to mock if API fails
-          const { generateTutorReply } = await import("../services/tutor.service");
-          reply = await generateTutorReply({
-            conversationId: id,
-            subjectId: conversation.subjectId,
-            subjectName: subjects.find((subject) => subject.id === conversation.subjectId)?.name,
-            messages: conversation.messages,
-          });
+          await Promise.all(pdfs.map((file) => waitForDocumentIndexed(file.id)));
+        } catch (error) {
+          markRetry(id, { request });
+          throw error;
+        } finally {
+          setStatus(id, "");
         }
       }
 
-      store.append(id, {
-        id: crypto.randomUUID(),
-        role: "assistant",
-        content: reply,
-        sources: sourcesFromApi.length ? sourcesFromApi : undefined,
-        grounded: groundedFromApi ?? undefined,
-        timestamp: new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }),
-      });
-      return { conversationId: id, reply };
+      // The subject's ready documents may ground the answer too: related
+      // questions are answered from them (with sources), unrelated ones from
+      // general knowledge - documents never block a question.
+      if (conversation.subjectId) {
+        const docs = await documentApi.list(conversation.subjectId).catch(() => []);
+        const ready = docs.filter((doc) => doc.status === "ready").map((doc) => doc.id);
+        if (ready.length) {
+          request.mode = "rag";
+          request.document_ids = ready;
+        }
+      }
+      finalId = await streamAnswer(id, request);
+      const answer = store.getSnapshot().conversations.find((item) => item.id === finalId)?.messages.at(-1);
+      return { conversationId: finalId, reply: answer?.role === "assistant" ? answer.content : null };
     } catch (error) {
       if (!accepted) await removeChatImages(images).catch(() => undefined);
       setErrors((current) => ({ ...current, [accepted && id ? id : key]: error instanceof Error ? error.message : "Không thể gửi câu hỏi. Hãy thử lại." }));
@@ -252,6 +298,40 @@ export function useConversations(userId: string) {
     } finally {
       inFlight.current.delete(key);
       if (id) inFlight.current.delete(id);
+      if (finalId) inFlight.current.delete(finalId);
+      setPending([...inFlight.current]);
+    }
+  }
+
+  /** "Gửi lại" after a failed answer: the same question, answered again
+   * (not saved twice when the server already has it). */
+  async function retry(id: string) {
+    const info = retries.current[id];
+    if (!info || inFlight.current.has(id)) return;
+    inFlight.current.add(id);
+    setPending([...inFlight.current]);
+    setErrors((current) => ({ ...current, [id]: "" }));
+    let finalId = id;
+    try {
+      const request = info.userMessageId ? { ...info.request, retry_message_id: info.userMessageId } : info.request;
+      const attached = new Set(request.attachment_ids ?? []);
+      const conversation = store.getSnapshot().conversations.find((item) => item.id === id);
+      const waiting = (conversation?.messages.flatMap((message) => message.documents ?? []) ?? [])
+        .filter((file) => attached.has(file.id));
+      if (waiting.length) {
+        setStatus(id, "Đang đọc tài liệu…");
+        try {
+          await Promise.all(waiting.map((file) => waitForDocumentIndexed(file.id)));
+        } finally {
+          setStatus(id, "");
+        }
+      }
+      finalId = await streamAnswer(id, request);
+    } catch (error) {
+      setErrors((current) => ({ ...current, [finalId]: error instanceof Error ? error.message : "Không trả lời được. Bạn thử lại nhé." }));
+    } finally {
+      inFlight.current.delete(id);
+      inFlight.current.delete(finalId);
       setPending([...inFlight.current]);
     }
   }
@@ -271,6 +351,11 @@ export function useConversations(userId: string) {
 
   return {
     ...state, store, pending, errors, send, remove, loadMessages,
+    retry, statuses,
+    /** Conversations whose last answer failed and can be sent again. */
+    canRetry: (id: string) => retryable.includes(id),
+    /** Conversations whose answer is appearing right now. */
+    isStreaming: (id: string) => streaming.includes(id),
     loadMore, search, loadingMore,
     hasMore: !isDemoMode && serverLoaded < serverTotal,
     // Re-fetch the conversation list from the backend - `loadConversations`

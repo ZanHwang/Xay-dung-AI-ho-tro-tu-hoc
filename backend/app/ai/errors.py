@@ -7,9 +7,21 @@ QUOTA_MESSAGE = "Tài khoản AI đã hết hạn mức (OpenAI). Vui lòng báo
 AUTH_MESSAGE = "Khóa AI (OpenAI) không hợp lệ. Vui lòng báo quản trị viên."
 
 
+UNAVAILABLE_MESSAGE = "AI đang quá tải hoặc tạm thời không trả lời được. Bạn thử lại sau ít phút."
+MISSING_KEY_MESSAGE = "Chưa cấu hình khóa AI (OPENAI_API_KEY). Vui lòng báo quản trị viên."
+
+
 class AIAccountError(RuntimeError):
     """The OpenAI account itself cannot serve calls (no quota left, bad key):
     retrying is pointless, and every following call fails the same way."""
+
+
+class AIUnavailableError(RuntimeError):
+    """A text answer could not be produced even after retrying (rate limit,
+    OpenAI outage, timeout, broken response). Worth trying again later."""
+
+    def __init__(self, message: str = UNAVAILABLE_MESSAGE):
+        super().__init__(message)
 
 
 def account_error(response: httpx.Response) -> Optional[AIAccountError]:

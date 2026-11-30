@@ -136,6 +136,22 @@ export function createConversationStore(getStorage: StorageAccess, userId?: stri
       save({ ...state, conversations: state.conversations.map((item) => item.id === id
         ? { ...item, messages: [...item.messages, message], updatedAt: new Date().toISOString() } : item) });
     },
+    /** Change one message in place - an answer growing as it streams in.
+     * `persist: false` only redraws (saving to localStorage on every piece
+     * would be wasteful); the final update persists. */
+    updateMessage(id: string, messageId: string, patch: Partial<ChatMessage>, persist = true) {
+      if (!state.conversations.some((item) => item.id === id)) return;
+      const next = { ...state, conversations: state.conversations.map((item) => item.id === id
+        ? { ...item, messages: item.messages.map((message) => message.id === messageId ? { ...message, ...patch } : message) }
+        : item) };
+      if (persist) save(next);
+      else publish(next);
+    },
+    removeMessage(id: string, messageId: string) {
+      if (!state.conversations.some((item) => item.id === id)) return;
+      save({ ...state, conversations: state.conversations.map((item) => item.id === id
+        ? { ...item, messages: item.messages.filter((message) => message.id !== messageId) } : item) });
+    },
     updateConversationId(localId: string, backendId: string) {
       // A new conversation is created locally with a client-side UUID; the
       // backend assigns its own. Rename the local conversation to the backend

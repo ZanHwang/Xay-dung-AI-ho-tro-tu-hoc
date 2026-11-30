@@ -5,6 +5,7 @@ from sqlalchemy import desc, func
 from app.models import Conversation, Message, Subject, MessageRole
 from app.schemas.conversation import ConversationCreate, ConversationUpdate
 from fastapi import HTTPException, status
+from fastapi.concurrency import run_in_threadpool
 import time
 from psycopg2 import OperationalError
 
@@ -186,7 +187,17 @@ class ConversationService:
                 time.sleep(1.0 + attempt)
         self.db.refresh(message)
         return message
-    
+
+    async def create_message_async(
+        self, conversation_id: UUID, user_id: UUID, role: MessageRole, content: str, metadata: Optional[str] = None
+    ) -> Message:
+        """create_message for async code: the DB round trips and the retry
+        waits above (time.sleep, up to 6 s when Neon drops the connection)
+        run on a worker thread, so they never freeze the whole server."""
+        return await run_in_threadpool(
+            self.create_message, conversation_id, user_id, role, content, metadata
+        )
+
     def get_conversation_with_last_message(self, conversation: Conversation) -> dict:
         """Get conversation with its last message."""
         last_message = (

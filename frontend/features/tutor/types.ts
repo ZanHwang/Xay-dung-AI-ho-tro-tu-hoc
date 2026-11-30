@@ -101,7 +101,18 @@ export interface ChatRequest {
   document_ids?: string[];
   subject_id?: string;
   attachment_ids?: string[];
+  /** Name of a new conversation (kept on the server, so search finds it). */
+  title?: string;
+  /** "Gửi lại": answer this already-saved question instead of saving it again. */
+  retry_message_id?: string;
 }
+
+/** What a streamed answer reports (POST /conversations/chat/stream). */
+export type ChatStreamHandlers = {
+  onStart?: (start: { conversation_id: string; user_message_id: string; new_conversation: boolean; title: string }) => void;
+  onStatus?: (text: string) => void;
+  onDelta?: (text: string) => void;
+};
 
 export interface ChatResponse {
   message: ApiMessage;

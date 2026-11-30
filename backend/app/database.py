@@ -21,3 +21,10 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def get_session_factory():
+    """Dependency for work that outlives the request's own session - a
+    streamed answer runs after get_db's session is closed, so it opens (and
+    closes) its own from this factory."""
+    return SessionLocal

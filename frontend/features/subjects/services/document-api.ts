@@ -207,7 +207,7 @@ export async function uploadDocument(
 }
 
 /** Poll the status endpoint until the background RAG pipeline finishes. */
-async function waitForDocumentIndexed(documentId: string, timeoutMs = 600000): Promise<ApiDocument> {
+export async function waitForDocumentIndexed(documentId: string, timeoutMs = 600000): Promise<ApiDocument> {
   const deadline = Date.now() + timeoutMs;
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -222,23 +222,6 @@ async function waitForDocumentIndexed(documentId: string, timeoutMs = 600000): P
     await sleep(2000);
   }
   throw new Error("Tài liệu đang xử lý, vui lòng thử lại sau.");
-}
-
-/**
- * Upload a standalone document (no subject) and wait for its RAG index.
- * Used for chat attachments: the returned id is safe to query in Qdrant.
- * Returns null if the document could not be indexed (so the caller can fall
- * back to plain chat rather than block the message).
- */
-export async function uploadAndIndexDocument(file: File): Promise<string | null> {
-  try {
-    const doc = await uploadDocument(undefined, file);
-    await waitForDocumentIndexed(doc.id);
-    return doc.id;
-  } catch (error) {
-    console.error("Failed to index chat attachment:", error);
-    return null;
-  }
 }
 
 /**

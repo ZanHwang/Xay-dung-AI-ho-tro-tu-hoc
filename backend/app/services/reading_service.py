@@ -5,12 +5,14 @@ read straight from the PDF file (with a bounded OCR budget for scanned
 pages), persistence of notes / highlights / summaries, and per-document
 Q&A history kept in its own table (separate from the Tutor system).
 """
+import asyncio
 import json
 import re
 import unicodedata
 from fastapi import HTTPException, status
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 from uuid import UUID
 
 from app.models import Document, DocumentStatus, User, ReadingAnnotation, ReadingChatMessage
@@ -22,17 +24,25 @@ from app.schemas.reading import (
 )
 from app.ai.rag import RAGPipeline
 from app.ai.llm import llm_manager
+from app.ai.errors import AIUnavailableError
 from app.ai.figures import inspect_top_figure
-from app.ai.document_processor import page_texts, render_page_png, pdf_page_count
+from app.ai.history import trim_history
+from app.ai.orchestrator import PreparedAnswer, ai_orchestrator
+from app.ai.document_processor import PdfFile, pdf_page_count
 from app.ai.vision import ocr_page
-from app.services.document_service import read_document_bytes
+from app.services.document_service import RunCache, read_document_bytes
 from app.ai.llm import MATH_RULE
 from app.config import settings
 
-# Max pages per summarization request and max OCR calls per request.
-MAX_SUMMARY_PAGES = 30
-MAX_SUMMARY_OCR = 5
-MAX_SUMMARY_CHARS = 12000
+# A summary reads every page of its range: pages are grouped into parts of
+# at most this many characters (~13,000 tokens), each summarized on its own,
+# this many at a time, then merged.
+SUMMARY_PART_CHARS = 40000
+SUMMARY_PARALLEL = 4
+# Q&A history sent with each question: the last 6 exchanges, at most 8,000
+# characters (one document, so less than AI Tutor's 16,000).
+READING_HISTORY_MESSAGES = 12
+READING_HISTORY_CHARS = 8000
 
 
 def _strip(s: str) -> str:
@@ -175,13 +185,17 @@ class ReadingService:
     # Q&A scoped to one document
     # ------------------------------------------------------------------
 
-    async def ask(self, document_id: UUID, user: User, data: ReadingAskRequest) -> Dict[str, Any]:
-        document = self._get_document(document_id, user.id)
+    def ready_document(self, document_id: UUID, user_id: UUID) -> Document:
+        document = self._get_document(document_id, user_id)
         if document.status != DocumentStatus.READY:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Tài liệu chưa sẵn sàng để hỏi (đang xử lý).",
             )
+        return document
+
+    async def ask(self, document_id: UUID, user: User, data: ReadingAskRequest) -> Dict[str, Any]:
+        document = self.ready_document(document_id, user.id)
 
         # A "summarize" request typed into the question box is routed to the
         # summarization engine (reads the PDF, not RAG) - the panel has no
@@ -190,16 +204,56 @@ class ReadingService:
         if summary_result:
             return summary_result
 
-        # Over-retrieve so the context_pages post-filter still has material.
-        # score_threshold only drops low-relevance padding from the same
-        # top-12 - can only return fewer chunks than before, never more, so
-        # this adds no extra retrieval cost or latency.
-        results = await self.rag.search_documents(
+        prepared, figure_note = await self.prepare_ask(document, user, data)
+        answer = await ai_orchestrator.answer(prepared)
+        return {"answer": answer, "sources": prepared.sources, "figure_note": figure_note}
+
+    def _reading_history(self, document_id: UUID, user_id: UUID) -> List[Dict[str, Any]]:
+        """The last few exchanges of this document's Q&A panel, so "giải thích
+        thêm ý 2" means something. The panel saves an exchange only after its
+        answer arrives, so the question being asked is never in here."""
+        rows = (
+            self.db.query(ReadingChatMessage)
+            .filter(ReadingChatMessage.document_id == document_id, ReadingChatMessage.user_id == user_id)
+            .order_by(ReadingChatMessage.created_at.desc())
+            .limit(READING_HISTORY_MESSAGES)
+            .all()
+        )
+        # A question and its answer are saved in one commit and can share a
+        # timestamp: on a tie the question comes first.
+        rows.sort(key=lambda r: (r.created_at, 0 if r.role == "user" else 1))
+        messages = [
+            {"role": r.role, "content": r.content}
+            for r in rows
+            if r.role in ("user", "assistant") and r.content
+        ]
+        return trim_history(
+            messages, READING_HISTORY_MESSAGES, READING_HISTORY_CHARS, settings.ask_memory_message_chars,
+        )
+
+    async def prepare_ask(
+        self,
+        document: Document,
+        user: User,
+        data: ReadingAskRequest,
+        on_status: Optional[Callable[[str], Awaitable[None]]] = None,
+    ) -> Tuple[PreparedAnswer, Optional[str]]:
+        """The model call for one question about this document, plus the
+        figure analysis shown above the answer (None when there is none)."""
+        document_id = document.id
+        history = self._reading_history(document_id, user.id)
+        previous = next((m["content"] for m in reversed(history) if m["role"] == "user"), None)
+
+        # One document only, so no score cutoff: its best chunks are always
+        # the material, and the prompt tells the model to say when they do not
+        # answer the question. Over-retrieve so the context_pages post-filter
+        # still has material.
+        results = await self.rag.search_followup(
             query=data.question,
             user_id=user.id,
+            previous=previous,
             document_ids=[document_id],
             limit=12,
-            score_threshold=settings.rag_score_threshold,
         )
         if data.context_pages:
             results = filter_results_by_pages(
@@ -215,7 +269,7 @@ class ReadingService:
 
         context = self.rag.build_context(data.question, results)
         sources = self.rag.extract_sources(results)
-        figure_note = await inspect_top_figure(user.id, data.question, results)
+        figure_note = await inspect_top_figure(user.id, data.question, results, on_status=on_status)
 
         prompt_parts: List[str] = [f"Câu hỏi: {data.question}"]
         if data.context_pages:
@@ -227,20 +281,15 @@ class ReadingService:
             prompt_parts.append(
                 f"PHÂN TÍCH HÌNH (do mô hình thị giác nhìn ảnh gốc): {figure_note}"
             )
-        prompt = "\n\n".join(prompt_parts)
-
-        answer = await llm_manager.generate(
-            prompt=prompt,
+        prepared = PreparedAnswer(
+            prompt="\n\n".join(prompt_parts),
             system_prompt=READING_ASK_SYSTEM,
+            history=history,
+            mode="rag",
+            sources=sources,
             temperature=0.3,
         )
-        if not answer or answer.startswith("[Placeholder]"):
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="AI không trả lời được. Thử lại.",
-            )
-
-        return {"answer": answer, "sources": sources, "figure_note": figure_note}
+        return prepared, figure_note
 
     # ------------------------------------------------------------------
     # Chapter / page-range summary
@@ -266,7 +315,8 @@ class ReadingService:
                 detail=f"Tài liệu chỉ có {document.total_pages} trang.",
             )
 
-        summary = await self._summarize_range(document, user, data.from_page, data.to_page)
+        prepared = await self.prepare_summary_answer(document, (data.from_page, data.to_page))
+        summary = await ai_orchestrator.answer(prepared)
 
         # Persist the summary so it shows up in the notes panel.
         self.db.add(
@@ -282,16 +332,65 @@ class ReadingService:
 
         return {"summary": summary, "pages": [data.from_page, data.to_page]}
 
-    async def _summarize_range(
-        self, document: Document, user: User, from_page: int, to_page: int
-    ) -> str:
-        """Summarize a page range, read straight from the PDF file.
+    async def _range_texts(
+        self, document: Document, from_page: int, to_page: int,
+        on_status: Optional[Callable[[str], Awaitable[None]]] = None,
+    ) -> List[Tuple[int, str]]:
+        """(page_no, text) for every readable page in the range.
 
-        Ranges wider than MAX_SUMMARY_PAGES are split into same-width parts
-        (a1), each summarized on its own, then ONE final LLM call merges the
-        parts into a single coherent summary (MERGE_SYSTEM) - so "tóm tắt cả
-        file" works no matter how long the document is.
-        """
+        The PDF is fetched and opened ONCE, on a worker thread. A scanned page
+        takes the text read when the document was processed (cache.json); only
+        a page missing there is read again (several at once), and that result
+        is kept for next time."""
+        data = await read_document_bytes(document)
+        try:
+            pdf = await run_in_threadpool(PdfFile, data)
+        except ValueError:
+            raise _SummaryError("Không đọc được file PDF của tài liệu.")
+        try:
+            pages = [p for p in await run_in_threadpool(pdf.pages) if from_page <= p[0] <= to_page]
+            cache = await RunCache.load(document.user_id, document.id)
+            texts: Dict[int, str] = {}
+            to_read: List[int] = []
+            for page_no, text, needs_ocr in pages:
+                if not needs_ocr:
+                    texts[page_no] = text
+                elif cache.ocr(page_no):
+                    texts[page_no] = cache.ocr(page_no)
+                else:
+                    to_read.append(page_no)
+                    if text:
+                        texts[page_no] = text  # thin text layer, if OCR fails
+            if to_read:
+                if on_status is not None:
+                    await on_status(f"Đang đọc {len(to_read)} trang scan…")
+                limit = asyncio.Semaphore(max(1, settings.vision_concurrency))
+
+                async def read(page_no: int) -> None:
+                    async with limit:
+                        png = await run_in_threadpool(pdf.render, page_no)
+                        text = await ocr_page(png) if png else None
+                    if text and text.strip():
+                        texts[page_no] = text.strip()
+                        await cache.set_ocr(page_no, text.strip())
+
+                await asyncio.gather(*(read(n) for n in to_read))
+                await cache.save()
+        finally:
+            await run_in_threadpool(pdf.close)
+        return [(n, texts[n]) for n in sorted(texts) if texts[n].strip()]
+
+    async def prepare_summary(
+        self, document: Document, from_page: int, to_page: int,
+        on_status: Optional[Callable[[str], Awaitable[None]]] = None,
+    ) -> PreparedAnswer:
+        """The model call that gives the summary of a page range.
+
+        Nothing is cut out: pages are grouped into parts of at most
+        SUMMARY_PART_CHARS characters. One part is summarized by the returned
+        call itself; several are each summarized first (SUMMARY_PARALLEL at a
+        time) and the returned call merges them into one (MERGE_SYSTEM) - so
+        "tóm tắt cả file" works however long the document is."""
         if from_page < 1 or to_page < from_page:
             raise _SummaryError(
                 "Khoảng trang không hợp lệ (trang kết thúc phải ≥ trang bắt đầu, từ 1 trở đi)."
@@ -300,95 +399,54 @@ class ReadingService:
             raise _SummaryError(
                 f"Tài liệu chỉ có {document.total_pages} trang."
             )
-
-        async def chunk(
-            part_from: int, part_to: int, ocr_budget: int = MAX_SUMMARY_OCR
-        ) -> "tuple[str, bool]":
-            """Read one part's pages into a combined text (bounded OCR)."""
-            data = await read_document_bytes(document)
-            pages = [
-                p for p in page_texts(data) if part_from <= p[0] <= part_to
-            ]
-            parts: List[str] = []
-            ocr_truncated = False
-            budget = ocr_budget
-            for page_no, text, needs_ocr in pages:
-                if text:
-                    parts.append(f"[Trang {page_no}]\n{text}")
-                elif needs_ocr:
-                    if budget > 0:
-                        budget -= 1
-                        png = render_page_png(data, page_no)
-                        ocr = await ocr_page(png) if png else None
-                        if ocr:
-                            parts.append(f"[Trang {page_no}]\n{ocr}")
-                    else:
-                        ocr_truncated = True
-            combined = "\n\n".join(parts)
-            if len(combined) > MAX_SUMMARY_CHARS:
-                half = MAX_SUMMARY_CHARS // 2
-                combined = combined[:half] + "\n...(bị lược bỏ phần giữa)...\n" + combined[-half:]
-            if ocr_truncated:
-                combined += "\n(Chú ý: một số trang scan trong khoảng này không đọc được hoàn toàn.)"
-            return combined, ocr_truncated
-
-        width = to_page - from_page + 1
-        if width <= MAX_SUMMARY_PAGES:
-            combined, _ = await chunk(from_page, to_page)
-            if not combined.strip():
-                raise _SummaryError("Không đọc được nội dung của khoảng trang này.")
-            out = await llm_manager.generate(
-                prompt=f"Tóm tắt trang {from_page}-{to_page} của tài liệu:\n{combined}",
-                system_prompt=SUMMARY_SYSTEM,
-                temperature=0.25,
-            )
-            if not out or out.startswith("[Placeholder]"):
-                raise _SummaryError("AI không tóm tắt được. Thử lại.")
-            return out
-
-        # (a1) Wide range: split into MAX_SUMMARY_PAGES-sized parts, summarize
-        # each, then merge the parts into one final summary.
-        parts: List[str] = []
-        part_start = from_page
-        while part_start <= to_page:
-            part_end = min(part_start + MAX_SUMMARY_PAGES - 1, to_page)
-            combined, _ = await chunk(part_start, part_end)
-            if not combined.strip():
-                # Skip an unreadable part; don't abort the whole summary.
-                part_start = part_end + 1
-                continue
-            part_summary = await llm_manager.generate(
-                prompt=f"Tóm tắt trang {part_start}-{part_end} của tài liệu:\n{combined}",
-                system_prompt=SUMMARY_SYSTEM,
-                temperature=0.25,
-            )
-            if part_summary and not part_summary.startswith("[Placeholder]"):
-                parts.append(
-                    f"=== Tóm tắt phần trang {part_start}-{part_end} ===\n{part_summary}"
-                )
-            part_start = part_end + 1
-        if not parts:
+        pages = await self._range_texts(document, from_page, to_page, on_status)
+        if not pages:
             raise _SummaryError("Không đọc được nội dung của khoảng trang này.")
 
-        if len(parts) == 1:
-            return parts[0].split("=== Tóm tắt phần trang ", 1)[-1].split(" ===", 1)[-1]
+        parts: List[List[Tuple[int, str]]] = [[]]
+        size = 0
+        for page_no, text in pages:
+            if parts[-1] and size + len(text) > SUMMARY_PART_CHARS:
+                parts.append([])
+                size = 0
+            parts[-1].append((page_no, text))
+            size += len(text)
 
-        merged = await llm_manager.generate(
+        def body(part: List[Tuple[int, str]]) -> str:
+            return "\n\n".join(f"[Trang {n}]\n{t}" for n, t in part)
+
+        if len(parts) == 1:
+            return PreparedAnswer(
+                prompt=f"Tóm tắt trang {from_page}-{to_page} của tài liệu:\n{body(parts[0])}",
+                system_prompt=SUMMARY_SYSTEM, history=[], mode="summary", temperature=0.25,
+            )
+
+        if on_status is not None:
+            await on_status(f"Đang tóm tắt {len(parts)} phần…")
+        limit = asyncio.Semaphore(SUMMARY_PARALLEL)
+
+        async def summarize_part(part: List[Tuple[int, str]]) -> str:
+            first, last = part[0][0], part[-1][0]
+            async with limit:
+                text = await llm_manager.generate(
+                    prompt=f"Tóm tắt trang {first}-{last} của tài liệu:\n{body(part)}",
+                    system_prompt=SUMMARY_SYSTEM,
+                    temperature=0.25,
+                )
+            return f"=== Tóm tắt phần trang {first}-{last} ===\n{text}"
+
+        summaries = await asyncio.gather(*(summarize_part(p) for p in parts))
+        if on_status is not None:
+            await on_status("Đang gộp các phần…")
+        return PreparedAnswer(
             prompt=(
-                f"Dưới đây là {len(parts)} bản tóm tắt riêng lẻ theo thứ tự trang, "
+                f"Dưới đây là {len(summaries)} bản tóm tắt riêng lẻ theo thứ tự trang, "
                 f"của khoảng trang {from_page}-{to_page} trong một tài liệu. "
                 f"Hãy gộp chúng thành MỘT bản tóm tắt duy nhất, liền mạch:\n\n"
-                + "\n\n".join(parts)
+                + "\n\n".join(summaries)
             ),
-            system_prompt=MERGE_SYSTEM,
-            temperature=0.25,
+            system_prompt=MERGE_SYSTEM, history=[], mode="summary", temperature=0.25,
         )
-        if not merged or merged.startswith("[Placeholder]"):
-            # Fallback: if the merge step fails, just concatenate the parts.
-            merged = "\n\n".join(
-                p.split("=== Tóm tắt phần trang ", 1)[-1].split(" ===", 1)[-1] for p in parts
-            )
-        return merged
 
     # ------------------------------------------------------------------
     # "Summarize" intent, typed into the plain question box
@@ -405,7 +463,7 @@ class ReadingService:
         count = None
         if document.file_type == "pdf":
             try:
-                count = pdf_page_count(await read_document_bytes(document))
+                count = await run_in_threadpool(pdf_page_count, await read_document_bytes(document))
             except Exception:
                 count = None
         if count:
@@ -450,12 +508,15 @@ class ReadingService:
             + f"Trang người dùng đang xem: {current_page}\n"
             + f"Câu hỏi của người dùng: {question}\n"
         )
-        reply = await llm_manager.generate(
-            prompt=prompt,
-            system_prompt="Trả lời đúng một object JSON duy nhất, không giải thích.",
-            temperature=0.0,
-            max_tokens=60,
-        )
+        try:
+            reply = await llm_manager.generate(
+                prompt=prompt,
+                system_prompt="Trả lời đúng một object JSON duy nhất, không giải thích.",
+                temperature=0.0,
+                max_tokens=60,
+            )
+        except AIUnavailableError:
+            reply = ""  # the regex fallback below decides instead
         data = _parse_json_reply(reply)
         if data is not None:
             intent = str(data.get("intent", "")).lower()
@@ -472,21 +533,25 @@ class ReadingService:
         # Classifier missing or reply not usable -> regex fallback.
         return self._regex_fallback_range(question, total)
 
-    async def _run_summarize_from_ask(
-        self, document_id: UUID, user: User, data: ReadingAskRequest, document: Document
-    ) -> Dict[str, Any]:
+    async def summary_range(self, document: Document, data: ReadingAskRequest) -> Optional[tuple]:
+        """(from_page, to_page) when the question asks for a summary, else None."""
         current_page = data.context_pages[0] if data.context_pages else 1
-        rng = await self._summarize_range_from_question(data.question, document, current_page)
-        if rng is None:
-            return {}
+        return await self._summarize_range_from_question(data.question, document, current_page)
+
+    async def prepare_summary_answer(
+        self, document: Document, rng: tuple,
+        on_status: Optional[Callable[[str], Awaitable[None]]] = None,
+    ) -> PreparedAnswer:
         try:
-            summary = await self._summarize_range(document, user, rng[0], rng[1])
+            return await self.prepare_summary(document, rng[0], rng[1], on_status)
         except _SummaryError as e:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=e.detail,
             )
-        # Persist the summary so it shows up in the notes panel (b: vẫn lưu).
+
+    def save_summary(self, document_id: UUID, user: User, rng: tuple, summary: str) -> Dict[str, Any]:
+        """Keep the summary in the notes panel too, and shape the answer."""
         self.db.add(
             ReadingAnnotation(
                 user_id=user.id,
@@ -504,6 +569,16 @@ class ReadingService:
             "kind": "summary",
             "pages": [rng[0], rng[1]],
         }
+
+    async def _run_summarize_from_ask(
+        self, document_id: UUID, user: User, data: ReadingAskRequest, document: Document
+    ) -> Dict[str, Any]:
+        rng = await self.summary_range(document, data)
+        if rng is None:
+            return {}
+        prepared = await self.prepare_summary_answer(document, rng)
+        summary = await ai_orchestrator.answer(prepared)
+        return self.save_summary(document_id, user, rng, summary)
 
     # ------------------------------------------------------------------
     # Per-document Q&A history (D2 - kept OUTSIDE the Tutor system)

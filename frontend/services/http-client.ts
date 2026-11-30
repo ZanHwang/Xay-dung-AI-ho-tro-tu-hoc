@@ -1,3 +1,5 @@
+import { splitEvents, type StreamEvent } from "./sse";
+
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "/api";
 const AUTH_TOKEN_KEY = "jarvis.auth.token";
 
@@ -140,7 +142,30 @@ async function request<T>(path: string, options?: RequestOptions): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+/**
+ * POST, then hand each server-sent event to `onEvent` as it arrives (answers
+ * that appear piece by piece). Rejects like the other calls when the server
+ * refuses the request; a failure after streaming started arrives as an
+ * `error` event instead.
+ */
+async function stream(path: string, body: unknown, onEvent: (event: StreamEvent) => void): Promise<void> {
+  const response = await send(path, { method: "POST", body, headers: { Accept: "text/event-stream" } });
+  if (!response.body) throw new ApiError("Trình duyệt không đọc được câu trả lời.", 0);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    const { events, rest } = splitEvents(done ? `${buffer}\n\n` : buffer);
+    buffer = rest;
+    events.forEach(onEvent);
+    if (done) break;
+  }
+}
+
 export const httpClient = {
+  stream,
   get: <T>(path: string) => request<T>(path),
   getBlob: async (path: string) => (await send(path)).blob(),
   post: <T>(path: string, body: unknown) =>

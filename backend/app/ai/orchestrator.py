@@ -1,6 +1,6 @@
-from typing import Optional, List, Dict, Any
+from dataclasses import dataclass, field
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
 from uuid import UUID
-import json
 from app.ai.rag import RAGPipeline
 from app.ai.llm import llm_manager, MATH_RULE
 from app.ai.figures import inspect_top_figure
@@ -25,183 +25,138 @@ Khi nội dung tài liệu được cung cấp bên dưới:
 - Trả lời rõ ràng, đúng trọng tâm, bằng tiếng Việt.
 """ + MATH_RULE
 
+@dataclass
+class PreparedAnswer:
+    """Everything needed to ask the model for one answer - built first, so
+    the same turn can be answered all at once (answer) or piece by piece
+    (answer_stream)."""
+    prompt: str
+    system_prompt: str
+    history: List[Dict[str, Any]]
+    mode: str
+    sources: Optional[List[Dict[str, Any]]] = None
+    temperature: float = 0.7
+    images: List[Tuple[bytes, str]] = field(default_factory=list)
+
+    def result(self, content: str) -> Dict[str, Any]:
+        return {"content": content, "mode": self.mode, "sources": self.sources}
+
+
+def _history_turns(conversation_history: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """User/assistant turns that have content, in order, as OpenAI messages
+    (the size is already bounded upstream - chat_service._get_history_for_context)."""
+    return [
+        {"role": m["role"], "content": m["content"]}
+        for m in (conversation_history or [])
+        if m.get("role") in ("user", "assistant") and m.get("content")
+    ]
+
+
+def _previous_question(conversation_history: Optional[List[Dict[str, Any]]]) -> Optional[str]:
+    for m in reversed(conversation_history or []):
+        if m.get("role") == "user" and m.get("content"):
+            return m["content"]
+    return None
+
+
 class AIOrchestrator:
-    """
-    Orchestrates AI requests to appropriate handlers.
-    Routes requests to Chat, RAG, Quiz, Code, or Voice pipelines.
-    """
+    """Builds the model call for a chat turn: plain chat, or document-grounded
+    (RAG) when documents are given."""
 
     def __init__(self):
         self.rag_pipeline = RAGPipeline()
 
-    async def process_request(
+    async def prepare(
         self,
         user_id: UUID,
         message: str,
         mode: str = "chat",
-        conversation_history: Optional[List[Dict[str, str]]] = None,
-        document_ids: Optional[List[UUID]] = None
-    ) -> Dict[str, Any]:
-        """
-        Process user request based on mode.
-
-        Modes:
-        - chat: Regular conversation with LLM
-        - rag: Question answering with document retrieval
-        """
+        conversation_history: Optional[List[Dict[str, Any]]] = None,
+        document_ids: Optional[List[UUID]] = None,
+        search_hint: Optional[str] = None,
+        images: Optional[List[Tuple[bytes, str]]] = None,
+        on_status: Optional[Callable[[str], Awaitable[None]]] = None,
+    ) -> PreparedAnswer:
+        """`search_hint` is extra text for the document search only (e.g. the
+        transcript of an attached image); `images` go to the model with the
+        question (see llm._user_content)."""
+        history = _history_turns(conversation_history)
         if mode == "rag":
-            return await self._process_rag(
-                user_id=user_id,
-                message=message,
-                document_ids=document_ids,
-                conversation_history=conversation_history
+            prepared = await self._prepare_rag(
+                user_id, message, history, conversation_history, document_ids, search_hint, on_status,
             )
-        else:
-            return await self._process_chat(
-                message=message,
-                conversation_history=conversation_history
-            )
-
-    async def _process_chat(
-        self,
-        message: str,
-        conversation_history: Optional[List[Dict[str, str]]] = None
-    ) -> Dict[str, Any]:
-        """Process a regular chat request as a thin passthrough.
-
-        No text-pasted "conversation so far" block: the history is sent as a
-        proper multi-turn `messages` array (each turn its own user/assistant
-        message) so the model understands the conversation structure natively.
-        """
-        # History: keep only user/assistant turns that have content, in order.
-        # (The most recent N are already bounded upstream via
-        # settings.ask_memory_messages - see chat_service._get_history_for_context.)
-        history = [
-            {"role": m["role"], "content": m["content"]}
-            for m in (conversation_history or [])
-            if m.get("role") in ("user", "assistant") and m.get("content")
-        ]
-
-        response = await llm_manager.generate(
-            prompt=message,
-            system_prompt=SYSTEM_PROMPT_CHAT,
-            history=history
+            if prepared is not None:
+                prepared.images = list(images or [])
+                return prepared
+        # Plain chat (or nothing relevant found in the documents): a thin
+        # passthrough - history as a proper multi-turn messages array.
+        return PreparedAnswer(
+            prompt=message, system_prompt=SYSTEM_PROMPT_CHAT, history=history,
+            mode="chat", images=list(images or []),
         )
 
-        return {
-            "content": response,
-            "mode": "chat",
-            "sources": None
-        }
-
-    async def _process_rag(
+    async def _prepare_rag(
         self,
         user_id: UUID,
         message: str,
-        document_ids: Optional[List[UUID]] = None,
-        conversation_history: Optional[List[Dict[str, str]]] = None
-    ) -> Dict[str, Any]:
-        """Process a document-grounded question.
-
-        Retrieval is a SUGGESTION, not a gate: when the search returns
-        nothing relevant, the question is answered from general knowledge
-        (same as plain chat) instead of refusing - a subject's documents are
-        reference material for related questions, not the only source.
-        """
-        # Search documents
-        # score_threshold only drops low-relevance padding from the same
-        # top-8 - it can only return fewer chunks than before, never more, so
-        # this does not add any extra retrieval cost or latency.
-        search_results = await self.rag_pipeline.search_documents(
-            query=message,
+        history: List[Dict[str, Any]],
+        conversation_history: Optional[List[Dict[str, Any]]],
+        document_ids: Optional[List[UUID]],
+        search_hint: Optional[str],
+        on_status: Optional[Callable[[str], Awaitable[None]]],
+    ) -> Optional[PreparedAnswer]:
+        """Retrieval is a SUGGESTION, not a gate: None when nothing relevant
+        was found, and the caller answers as a normal chat question (no
+        document context, no sources) instead of refusing."""
+        query = f"{message}\n{search_hint}" if search_hint else message
+        search_results = await self.rag_pipeline.search_followup(
+            query=query,
             user_id=user_id,
+            previous=_previous_question(conversation_history),
             document_ids=document_ids,
             limit=8,
             score_threshold=settings.rag_score_threshold,
         )
-
-        # Build context (empty when nothing relevant was retrieved)
+        if not search_results:
+            return None
         context = self.rag_pipeline.build_context(message, search_results)
         sources = self.rag_pipeline.extract_sources(search_results)
 
-        # No relevant chunks: answer as a normal chat question (no document
-        # context, no sources) so unrelated questions are not blocked.
-        if not search_results:
-            return await self._process_chat(
-                message=message,
-                conversation_history=conversation_history
-            )
+        # Query-time vision: when a top hit carries a figure, let the vision
+        # model look at the ACTUAL image and fold its analysis into the
+        # context (see figures.inspect_top_figure for the limits).
+        figure_note = await inspect_top_figure(user_id, message, search_results, on_status=on_status)
 
-        # Query-time vision: when the top hits include a figure, let the
-        # vision model look at the ACTUAL image (not just the caption) and
-        # fold its analysis into the context. This is what makes figure-heavy
-        # questions answerable - the model sees the real pixels.
-        figure_note = await inspect_top_figure(user_id, message, search_results)
-
-        # RAG prompt: the document context (and figure analysis, when present)
-        # are the "material" for this turn, so they live in the CURRENT user
-        # message. History is a separate multi-turn array (R1) so the model
-        # follows the conversation properly.
-        prompt_parts = []
-        prompt_parts.append(f"Câu hỏi: {message}")
-        prompt_parts.append(f"\n{context}")
+        # The document context (and figure analysis) are the "material" for
+        # this turn, so they live in the CURRENT user message; history stays a
+        # separate multi-turn array so the model follows the conversation.
+        prompt_parts = [f"Câu hỏi: {message}", f"\n{context}"]
         if figure_note:
             prompt_parts.append(f"\nPHÂN TÍCH HÌNH (do mô hình thị giác nhìn ảnh gốc): {figure_note}")
-        prompt = "\n\n".join(prompt_parts)
-
-        history = [
-            {"role": m["role"], "content": m["content"]}
-            for m in (conversation_history or [])
-            if m.get("role") in ("user", "assistant") and m.get("content")
-        ]
-
-        # Generate response (R3: temperature 0.3 keeps RAG answers tighter and
-        # more document-grounded than plain chat's default 0.7)
-        response = await llm_manager.generate(
-            prompt=prompt,
-            system_prompt=SYSTEM_PROMPT_RAG,
-            history=history,
-            temperature=0.3
+        # temperature 0.3 keeps RAG answers tighter and more document-grounded
+        # than plain chat's default 0.7.
+        return PreparedAnswer(
+            prompt="\n\n".join(prompt_parts), system_prompt=SYSTEM_PROMPT_RAG,
+            history=history, mode="rag", sources=sources, temperature=0.3,
         )
 
-        return {
-            "content": response,
-            "mode": "rag",
-            "sources": sources
-        }
-
-    async def generate_quiz(
-        self,
-        topic: str,
-        num_questions: int,
-        difficulty: str,
-        context: Optional[str] = None
-    ) -> List[Dict[str, Any]]:
-        """Generate quiz questions using LLM."""
-        return await llm_manager.generate_quiz(
-            topic=topic,
-            num_questions=num_questions,
-            difficulty=difficulty,
-            context=context
+    async def answer(self, prepared: PreparedAnswer) -> str:
+        return await llm_manager.generate(
+            prompt=prepared.prompt, system_prompt=prepared.system_prompt, history=prepared.history,
+            images=prepared.images or None, temperature=prepared.temperature,
         )
 
-    async def explain_code(
-        self,
-        code: str,
-        context: Optional[str] = None
-    ) -> str:
-        """Explain Python code."""
-        prompt = f"""Giải thích đoạn code Python sau:
-```python
-{code}
-```
-"""
-        if context:
-            prompt = f"Ngữ cảnh: {context}\n\n{prompt}"
+    async def answer_stream(self, prepared: PreparedAnswer) -> AsyncIterator[str]:
+        async for piece in llm_manager.generate_stream(
+            prompt=prepared.prompt, system_prompt=prepared.system_prompt, history=prepared.history,
+            images=prepared.images or None, temperature=prepared.temperature,
+        ):
+            yield piece
 
-        prompt += "\n\nHãy giải thích từng phần của code."
-
-        return await llm_manager.generate(prompt=prompt)
+    async def process_request(self, user_id: UUID, message: str, **kwargs) -> Dict[str, Any]:
+        """prepare + the whole answer at once: {"content", "mode", "sources"}."""
+        prepared = await self.prepare(user_id, message, **kwargs)
+        return prepared.result(await self.answer(prepared))
 
 
 # Singleton instance
