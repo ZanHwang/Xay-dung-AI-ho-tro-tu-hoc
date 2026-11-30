@@ -59,7 +59,7 @@ class ConversationService:
             if not subject:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Subject not found"
+                    detail="Không tìm thấy môn học."
                 )
 
         title = data.title or f"Cuộc trò chuyện mới"
@@ -82,7 +82,7 @@ class ConversationService:
         if not conversation:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Conversation not found"
+                detail="Không tìm thấy cuộc trò chuyện."
             )
 
         conversation.title = data.title
@@ -96,7 +96,7 @@ class ConversationService:
         if not conversation:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Conversation not found"
+                detail="Không tìm thấy cuộc trò chuyện."
             )
 
         self.db.delete(conversation)
@@ -115,7 +115,7 @@ class ConversationService:
             if user_id is not None:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Conversation not found"
+                    detail="Không tìm thấy cuộc trò chuyện."
                 )
 
         query = self.db.query(Message).filter(Message.conversation_id == conversation_id)
@@ -155,7 +155,7 @@ class ConversationService:
         if not conversation:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Conversation not found"
+                detail="Không tìm thấy cuộc trò chuyện."
             )
 
         message = Message(

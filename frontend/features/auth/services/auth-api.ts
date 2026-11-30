@@ -39,7 +39,7 @@ export interface UserProfile {
   id: string;
   name: string;
   email: string;
-  // Optional so existing profile literals (demo data, settings) keep compiling;
+  // Optional so existing profile literals (settings) keep compiling;
   // the backend always returns it on /auth/me.
   role?: "student" | "teacher";
   major?: string;
@@ -79,35 +79,11 @@ export const authApi = {
    * Login with email and password
    */
   async login(email: string, password: string): Promise<UserProfile> {
-    // Backend expects form-urlencoded data
-    const formData = new URLSearchParams();
-    formData.append("username", email);
-    formData.append("password", password);
-
-    // Use direct fetch to /api/auth/login (bypass httpClient because login needs form-urlencoded)
-    const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000/api";
-    const loginUrl = baseUrl.endsWith("/api") ? `${baseUrl}/auth/login` : `${baseUrl}/api/auth/login`;
-
-    const response = await fetch(loginUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: formData.toString(),
-    });
-
-    if (!response.ok) {
-      let errorMessage = "Đăng nhập thất bại.";
-      try {
-        const errorData = (await response.json()) as { detail?: string; message?: string };
-        errorMessage = errorData.detail || errorData.message || errorMessage;
-      } catch {
-        // Use default
-      }
-      throw new Error(errorMessage);
-    }
-
-    const token: AuthToken = await response.json();
+    // The backend's OAuth2 form: form-urlencoded, the email as "username".
+    const form = new URLSearchParams();
+    form.append("username", email);
+    form.append("password", password);
+    const token = await httpClient.post<AuthToken>("/auth/login", form);
     setAuthToken(token.access_token);
 
     // Fetch user profile after login

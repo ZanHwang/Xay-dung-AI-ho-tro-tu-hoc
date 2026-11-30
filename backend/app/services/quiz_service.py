@@ -56,7 +56,7 @@ class QuizService:
         if not subject:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Subject not found"
+                detail="Không tìm thấy môn học."
             )
         return subject
 
@@ -114,7 +114,7 @@ class QuizService:
         if not quiz:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Quiz not found"
+                detail="Không tìm thấy bài quiz."
             )
 
         # All questions of the quiz, or only the given subset (a review/
@@ -129,7 +129,7 @@ class QuizService:
         if len(data.answers) > len(questions):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Number of answers exceeds number of questions"
+                detail="Số câu trả lời nhiều hơn số câu hỏi."
             )
 
         # Validate every answer BEFORE writing anything - a bad answer must
@@ -138,14 +138,14 @@ class QuizService:
         by_id = {question.id: question for question in questions}
         answered_questions = {a.question_id: a for a in data.answers}
         if len(answered_questions) != len(data.answers):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Duplicate question answers")
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Có câu được trả lời hai lần.")
         for answer_data in data.answers:
             question = by_id.get(answer_data.question_id)
             if question is None:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Question does not belong to this quiz")
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Câu hỏi không thuộc bài quiz này.")
             options = json.loads(question.options) if isinstance(question.options, str) else question.options
             if not 0 <= answer_data.selected_answer < len(options):
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid answer option")
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Phương án trả lời không hợp lệ.")
 
         # Create quiz result. Not committed yet - flush only assigns result.id
         # (needed as the FK on QuizAnswer below) without making the write
@@ -289,7 +289,7 @@ class QuizService:
         user's, or nothing of it is due yet."""
         quiz = self.get_quiz_by_id(quiz_id, user_id)
         if not quiz:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Quiz not found")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy bài quiz.")
         now = now_hcm()
         due_question_ids = {
             row.question_id
@@ -371,7 +371,7 @@ class QuizService:
                 detail="Bài này không có câu sai để làm lại.",
             )
         if not result.quiz:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Quiz not found")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy bài quiz.")
         return result.quiz, wrong_questions
 
     # ------------------------------------------------------------------

@@ -88,7 +88,7 @@ export function QuizRunner({ quiz, quizzes, initialAttemptId, onSwitchQuiz, onTa
   // use-quizzes.ts): fetch this quiz's own history so older attempts show too.
   const backendId = quiz.backendId;
   useEffect(() => {
-    if (!backendId || quizzes.isDemoMode) return;
+    if (!backendId) return;
     let disposed = false;
     quizApi.getResults(backendId, { limit: 100 })
       .then((page) => { if (!disposed) quizzes.store.mergeFromServer([], page.results); })

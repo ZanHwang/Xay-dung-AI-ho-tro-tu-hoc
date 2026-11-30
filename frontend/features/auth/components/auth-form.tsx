@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, ArrowRight, Check, Eye, EyeOff, BookOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ServerWakeNotice, WakeServer } from "@/components/shared/server-wake-notice";
 import { authApi, authErrorMessage } from "../services/auth-api";
 
 export function AuthForm({ mode }: { mode: "login" | "register" }) {
@@ -53,6 +54,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
 
   return (
     <main className="auth-page">
+      <WakeServer />
       <div className="auth-shell">
         <Link href="/" className="back-link">
           <ArrowLeft className="size-4" /> Trang giới thiệu
@@ -155,6 +157,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
                     {busy ? "Đang xử lý..." : registering ? "Tạo tài khoản" : "Đăng nhập"}
                     <ArrowRight />
                   </Button>
+                  <ServerWakeNotice />
                 </form>
                 <p className="auth-switch">
                   {registering ? "Đã có tài khoản?" : "Chưa có tài khoản?"}{" "}

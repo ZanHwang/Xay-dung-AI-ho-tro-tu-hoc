@@ -1,12 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { subjectApi, getDemoSubjects } from "@/features/subjects/services/subject-api";
-import {
-  colorToAccent,
-  type CreateSubjectInput,
-  type Subject,
-} from "@/features/subjects/types";
+import { subjectApi } from "@/features/subjects/services/subject-api";
+import type { CreateSubjectInput, Subject } from "@/features/subjects/types";
 import type { NavKey } from "@/features/workspace/types";
 import { uploadDocument } from "@/features/subjects/services/document-api";
 
@@ -39,19 +35,6 @@ function useHashTab(): NavKey {
   );
 }
 
-// Load demo subjects locally or the API list, whatever applies. Module-scope
-// so the mount effect and the retry button share one path.
-async function loadSubjectsList(isDemo: boolean): Promise<Subject[]> {
-  if (isDemo) return getDemoSubjects();
-  return subjectApi.list();
-}
-
-// Check if we should use API or demo mode
-function isDemoMode(): boolean {
-  if (typeof window === "undefined") return true;
-  return !process.env.NEXT_PUBLIC_API_BASE_URL && !sessionStorage.getItem("jarvis.auth.token");
-}
-
 export function useLearningWorkspace(onTutorEnter: () => void) {
   // The tab is read from the URL hash via useSyncExternalStore; the server
   // always "renders" the dashboard tab, the client hash takes over on mount.
@@ -62,7 +45,6 @@ export function useLearningWorkspace(onTutorEnter: () => void) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const subjectsRef = useRef<Subject[]>([]);
-  const isDemo = isDemoMode();
 
   const inFlightRef = useRef(false);
   // Retryable loader for the "Thử lại" button. setLoading(true) up front
@@ -73,25 +55,23 @@ export function useLearningWorkspace(onTutorEnter: () => void) {
     try {
       setLoading(true);
       setError(null);
-      const list = await loadSubjectsList(isDemo);
+      const list = await subjectApi.list();
       setSubjects(list);
     } catch (err) {
       console.error("Failed to load subjects:", err);
       setError("Không thể tải danh sách môn học.");
-      // Fallback to demo subjects
-      if (isDemo) setSubjects(getDemoSubjects());
     } finally {
       inFlightRef.current = false;
       setLoading(false);
     }
-  }, [isDemo]);
+  }, []);
 
   // Load subjects on mount; the retry path (refreshSubjects) is returned so
   // the UI can offer "Thử lại" when this first fetch fails (e.g. the backend
   // was still starting, or the token 401'd mid-load).
   useEffect(() => {
     let disposed = false;
-    loadSubjectsList(isDemo)
+    subjectApi.list()
       .then((list) => {
         if (disposed) return;
         setSubjects(list);
@@ -101,7 +81,6 @@ export function useLearningWorkspace(onTutorEnter: () => void) {
         if (disposed) return;
         console.error("Failed to load subjects:", err);
         setError("Không thể tải danh sách môn học.");
-        if (isDemo) setSubjects(getDemoSubjects());
       })
       .finally(() => {
         if (!disposed) setLoading(false);
@@ -109,7 +88,7 @@ export function useLearningWorkspace(onTutorEnter: () => void) {
     return () => {
       disposed = true;
     };
-  }, [isDemo]);
+  }, []);
 
   // Update ref when subjects change
   useEffect(() => {
@@ -122,13 +101,13 @@ export function useLearningWorkspace(onTutorEnter: () => void) {
   const firstPage = useRef(true);
   useEffect(() => {
     if (firstPage.current) { firstPage.current = false; return; }
-    if (isDemo || (activePage !== "dashboard" && activePage !== "subjects")) return;
+    if (activePage !== "dashboard" && activePage !== "subjects") return;
     let disposed = false;
     subjectApi.list()
       .then((list) => { if (!disposed) setSubjects(list); })
       .catch(() => undefined);
     return () => { disposed = true; };
-  }, [activePage, isDemo]);
+  }, [activePage]);
 
   // Selection only matters on the subjects tab: navigating away (via the
   // back button or a sidebar tab) is a URL change, so we derive the visible
@@ -156,29 +135,6 @@ export function useLearningWorkspace(onTutorEnter: () => void) {
   }, [activePage]);
 
   const addSubject = useCallback(async (input: CreateSubjectInput, files: File[] = []) => {
-    if (isDemo) {
-      // Create demo subject locally
-      const newSubject: Subject = {
-        id: `demo-${Date.now()}`,
-        name: input.name,
-        description: input.description ?? "",
-        color: input.color ?? "#6366f1",
-        icon: input.icon,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        shortName: input.name.slice(0, 4).toUpperCase(),
-        progress: 0,
-        lessons: 0,
-        lastStudied: "Chưa học",
-        accent: input.color ? colorToAccent(input.color) : "emerald",
-      };
-
-      const next = [newSubject, ...subjectsRef.current];
-      subjectsRef.current = next;
-      setSubjects(next);
-      return newSubject;
-    }
-
     // Create via API
     try {
       const subject = await subjectApi.create(input);
@@ -211,41 +167,23 @@ export function useLearningWorkspace(onTutorEnter: () => void) {
         ? err
         : new Error("Không thể tạo môn học. Vui lòng thử lại.");
     }
-  }, [isDemo]);
+  }, []);
 
   const updateSubject = useCallback(async (id: string, input: Partial<CreateSubjectInput>) => {
-    if (isDemo) {
-      // Update demo subject locally
-      const next = subjectsRef.current.map((s) =>
-        s.id === id ? { ...s, ...input, accent: input.color ? colorToAccent(input.color) : s.accent } : s
-      );
-      subjectsRef.current = next;
-      setSubjects(next);
-      return;
-    }
-
     // Update via API
     const updated = await subjectApi.update(id, input);
     const next = subjectsRef.current.map((s) => (s.id === id ? updated : s));
     subjectsRef.current = next;
     setSubjects(next);
-  }, [isDemo]);
+  }, []);
 
   const deleteSubject = useCallback(async (id: string) => {
-    if (isDemo) {
-      // Delete demo subject locally
-      const next = subjectsRef.current.filter((s) => s.id !== id);
-      subjectsRef.current = next;
-      setSubjects(next);
-      return;
-    }
-
     // Delete via API
     await subjectApi.delete(id);
     const next = subjectsRef.current.filter((s) => s.id !== id);
     subjectsRef.current = next;
     setSubjects(next);
-  }, [isDemo]);
+  }, []);
 
   // Register tools for AI integration
   useEffect(() => {

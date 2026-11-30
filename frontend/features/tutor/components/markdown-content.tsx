@@ -1,67 +1,17 @@
 "use client";
 
-import { useMemo } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
+import { lazy, Suspense } from "react";
+import type { MarkdownContentProps } from "./markdown-renderer";
 
-type MarkdownContentProps = {
-  children: string;
-  className?: string;
-  allowImages?: boolean;
-};
+// react-markdown, remark-math, rehype-katex and KaTeX (with its CSS) weigh
+// ~450 KB and only answers, lessons and exam results need them: they load on
+// first use instead of with the app. Until then the text shows as it is.
+const MarkdownRenderer = lazy(() => import("./markdown-renderer"));
 
-// remark-math only recognizes $...$/$$...$$ - but the model (and OCR'd
-// document text, see backend/app/ai/vision.py) sometimes uses the other
-// common LaTeX delimiters \(...\)/\[...\] instead, which would otherwise show
-// up as raw text. Normalize those to $/$$ BEFORE handing the text to
-// ReactMarkdown, so math renders regardless of which style was used -
-// applies everywhere this component is used (chat, RAG, "Học"), not just
-// wherever a caller remembered to ask the model nicely.
-function normalizeMathDelimiters(text: string): string {
-  return text
-    .replace(/\\\[([\s\S]*?)\\\]/g, (_match, expr: string) => `$$${expr}$$`)
-    .replace(/\\\(([\s\S]*?)\\\)/g, (_match, expr: string) => `$${expr}$`);
-}
-
-export function MarkdownContent({ children, className, allowImages = true }: MarkdownContentProps) {
-  const components = useMemo(
-    () =>
-      ({
-        // Keep table/text readable inside chat bubbles
-        p: ({ children: c }) => <p className="my-1.5 leading-6">{c}</p>,
-        ul: ({ children: c }) => <ul className="my-1.5 list-disc pl-5 space-y-0.5">{c}</ul>,
-        ol: ({ children: c }) => <ol className="my-1.5 list-decimal pl-5 space-y-0.5">{c}</ol>,
-        code: ({ className: codeClass, children: c }) => {
-          const isBlock = !codeClass;
-          return isBlock ? (
-            <pre className="my-2 overflow-x-auto rounded-lg bg-muted p-3 text-xs">
-              <code>{c}</code>
-            </pre>
-          ) : (
-            <code className="rounded bg-muted px-1 py-0.5 text-[0.85em]">{c}</code>
-          );
-        },
-      }) satisfies Components,
-    []
-  );
-
-  if (!children?.trim()) {
-    return <p className="whitespace-pre-wrap break-words text-sm leading-6">{children}</p>;
-  }
-
-  const normalized = normalizeMathDelimiters(children);
-
+export function MarkdownContent(props: MarkdownContentProps) {
   return (
-    <div className={`text-sm ${className ?? ""}`}>
-      <ReactMarkdown
-        remarkPlugins={[remarkMath]}
-        rehypePlugins={[rehypeKatex]}
-        disallowedElements={allowImages ? undefined : ["img"]}
-        components={components}
-      >
-        {normalized}
-      </ReactMarkdown>
-    </div>
+    <Suspense fallback={<div className={props.className} style={{ whiteSpace: "pre-wrap" }}>{props.children}</div>}>
+      <MarkdownRenderer {...props} />
+    </Suspense>
   );
 }

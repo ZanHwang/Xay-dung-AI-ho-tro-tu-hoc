@@ -164,7 +164,7 @@ async def get_quiz(
     if not quiz:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Quiz not found"
+            detail="Không tìm thấy bài quiz."
         )
     return _quiz_with_questions_response(quiz, service.db)
 
@@ -182,7 +182,7 @@ async def delete_quiz(
     if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Quiz not found"
+            detail="Không tìm thấy bài quiz."
         )
 
 
@@ -202,7 +202,7 @@ async def rename_quiz(
     if not quiz:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Quiz not found"
+            detail="Không tìm thấy bài quiz."
         )
     return _quiz_with_questions_response(quiz, service.db)
 
@@ -259,7 +259,7 @@ async def get_quiz_results(
     if not quiz:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Quiz not found"
+            detail="Không tìm thấy bài quiz."
         )
 
     results, total = service.get_quiz_results_by_user(

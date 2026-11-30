@@ -51,13 +51,6 @@ export type Conversation = {
   topic?: string | null;
 };
 
-export type TutorRequest = {
-  conversationId: string;
-  subjectId: string | null;
-  subjectName?: string;
-  messages: ChatMessage[];
-};
-
 // =============================================================================
 // Backend API Types
 // =============================================================================

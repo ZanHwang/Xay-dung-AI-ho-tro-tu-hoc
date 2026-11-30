@@ -81,7 +81,7 @@ def get_current_session(
     database is slow or waking up."""
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate credentials",
+        detail="Phiên đăng nhập không hợp lệ. Hãy đăng nhập lại.",
         headers={"WWW-Authenticate": "Bearer"},
     )
 
@@ -111,7 +111,7 @@ def get_current_session(
     if not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="User account is disabled"
+            detail="Tài khoản đã bị khóa."
         )
 
     return user, payload

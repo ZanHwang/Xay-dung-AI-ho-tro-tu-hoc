@@ -69,7 +69,7 @@ class SubjectService:
         if not subject:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Subject not found"
+                detail="Không tìm thấy môn học."
             )
 
         update_data = subject_data.model_dump(exclude_unset=True)
@@ -111,7 +111,7 @@ class SubjectService:
         if not subject:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Subject not found"
+                detail="Không tìm thấy môn học."
             )
 
         from app.services.chat_attachment_service import ChatAttachmentService
@@ -137,7 +137,7 @@ class SubjectService:
         if not subject:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Subject not found"
+                detail="Không tìm thấy môn học."
             )
 
         total_documents = self.db.query(Document).filter(Document.subject_id == subject_id).count()

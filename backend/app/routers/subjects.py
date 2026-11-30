@@ -66,7 +66,7 @@ def get_subject(
     if not subject:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Subject not found"
+            detail="Không tìm thấy môn học."
         )
 
     stats = service.get_subject_stats(subject_id, current_user.id)

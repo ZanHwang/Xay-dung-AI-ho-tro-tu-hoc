@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Subject } from "@/features/subjects/types";
 import { createConversationStore } from "../services/conversation-store";
-import { chatApi, getDemoConversations } from "../services/chat-api";
+import { chatApi } from "../services/chat-api";
 import { classifyQuestion, titleFromQuestion } from "../services/classify-question";
 import { removeChatImages } from "../services/chat-images";
 import { saveChatAttachments } from "../services/chat-attachments";
@@ -37,19 +37,12 @@ export function useConversations(userId: string) {
   const [serverLoaded, setServerLoaded] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  // Check if we should use API mode
-  const isDemoMode = typeof window !== "undefined" &&
-    !process.env.NEXT_PUBLIC_API_BASE_URL &&
-    !sessionStorage.getItem("jarvis.auth.token");
-
   useEffect(() => {
     store.hydrate();
-
-    // Load conversations from API if in API mode
-    if (!isDemoMode) {
-      loadConversations();
-    }
-  }, [store, isDemoMode]);
+    // Then the server's list joins what the browser kept.
+    void loadConversations();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store]);
 
   async function loadConversations() {
     try {
@@ -67,7 +60,7 @@ export function useConversations(userId: string) {
 
   /** The next page of older conversations from the server. */
   async function loadMore() {
-    if (isDemoMode || loadingMore) return;
+    if (loadingMore) return;
     setLoadingMore(true);
     try {
       const result = await chatApi.listConversations({ limit: PAGE, offset: serverLoaded });
@@ -84,7 +77,7 @@ export function useConversations(userId: string) {
   /** Conversations on the server whose title contains `query`, added to the
    * list so older ones not fetched yet can be found too. Best-effort. */
   async function search(query: string) {
-    if (isDemoMode || !query.trim()) return;
+    if (!query.trim()) return;
     try {
       const result = await chatApi.listConversations({ q: query.trim(), limit: PAGE });
       result.conversations.forEach((conv) => store.mergeConversation(conv));
@@ -98,7 +91,6 @@ export function useConversations(userId: string) {
   // bodies, or one the server has more messages for - continued elsewhere).
   // No-op when the local copy is already complete.
   async function loadMessages(id: string) {
-    if (isDemoMode) return;
     const local = store.getSnapshot().conversations.find((c) => c.id === id);
     if (local && local.messages.length > 0 && local.messages.length >= (local.messageCount ?? 0)) return;
     try {
@@ -247,19 +239,6 @@ export function useConversations(userId: string) {
       accepted = true;
       inFlight.current.add(id); setPending([...inFlight.current]);
 
-      if (isDemoMode) {
-        // No server in demo mode: a canned reply.
-        const { generateTutorReply } = await import("../services/tutor.service");
-        const reply = await generateTutorReply({
-          conversationId: id,
-          subjectId: conversation.subjectId,
-          subjectName: subjects.find((subject) => subject.id === conversation.subjectId)?.name,
-          messages: conversation.messages,
-        });
-        store.append(id, { id: crypto.randomUUID(), role: "assistant", content: reply, timestamp: nowTime() });
-        return { conversationId: id, reply };
-      }
-
       const request = buildRequest(conversation, question, images, isNew);
       // A PDF attached here is read on the server right after it was
       // uploaded (same pipeline as subject documents); wait for it, then the
@@ -340,12 +319,10 @@ export function useConversations(userId: string) {
     store.remove(id);
 
     // Deleting the conversation on the server also removes its attachments.
-    if (!isDemoMode) {
-      try {
-        await chatApi.deleteConversation(id);
-      } catch (err) {
-        console.error("Failed to delete conversation from API:", err);
-      }
+    try {
+      await chatApi.deleteConversation(id);
+    } catch (err) {
+      console.error("Failed to delete conversation from API:", err);
     }
   }
 
@@ -357,14 +334,14 @@ export function useConversations(userId: string) {
     /** Conversations whose answer is appearing right now. */
     isStreaming: (id: string) => streaming.includes(id),
     loadMore, search, loadingMore,
-    hasMore: !isDemoMode && serverLoaded < serverTotal,
+    hasMore: serverLoaded < serverTotal,
     // Re-fetch the conversation list from the backend - `loadConversations`
     // otherwise only ever runs once, on this hook's own mount (which, since
     // it's instantiated once at LearningWorkspace and never remounts, means
     // a conversation created elsewhere on the backend afterwards - e.g. Lộ
     // trình "Học"'s own ask endpoint - would never show up without this.
     // Call when the Tutor tab becomes active (see learning-workspace.tsx).
-    refresh: isDemoMode ? () => {} : loadConversations,
+    refresh: loadConversations,
   };
 }
 

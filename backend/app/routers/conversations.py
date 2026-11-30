@@ -80,7 +80,7 @@ def get_conversation(
     if not conversation:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Conversation not found"
+            detail="Không tìm thấy cuộc trò chuyện."
         )
     return service.get_conversation_with_last_message(conversation)
 

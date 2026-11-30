@@ -234,35 +234,3 @@ export const chatApi = {
     };
   },
 };
-
-// =============================================================================
-// Demo/Mock Data (for development without backend)
-// =============================================================================
-
-const DEMO_CONVERSATIONS: Conversation[] = [
-  {
-    id: "conv-1",
-    subjectId: "demo-1",
-    title: "Giải tích - Đạo hàm",
-    createdAt: new Date(Date.now() - 86400000).toISOString(),
-    updatedAt: new Date(Date.now() - 3600000).toISOString(),
-    lastMessage: "Đạo hàm của hàm hợp...",
-    messages: [],
-  },
-  {
-    id: "conv-2",
-    subjectId: "demo-3",
-    title: "Python - List comprehension",
-    createdAt: new Date(Date.now() - 172800000).toISOString(),
-    updatedAt: new Date(Date.now() - 7200000).toISOString(),
-    lastMessage: "Cách sử dụng map() và filter()...",
-    messages: [],
-  },
-];
-
-/**
- * Get demo conversations (for development/fallback)
- */
-export function getDemoConversations(): Conversation[] {
-  return DEMO_CONVERSATIONS;
-}

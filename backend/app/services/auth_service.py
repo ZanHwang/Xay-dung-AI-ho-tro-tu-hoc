@@ -22,14 +22,14 @@ class AuthService:
         if existing_user:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Email already registered"
+                detail="Email này đã được đăng ký."
             )
 
         # Validate passwords match
         if user_data.password != user_data.confirm_password:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Passwords do not match"
+                detail="Mật khẩu nhập lại chưa khớp."
             )
 
         # Create user (role defaults to "student"; "teacher" unlocks
@@ -51,14 +51,14 @@ class AuthService:
         if not user or not verify_password(password, user.hashed_password):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid email or password",
+                detail="Email hoặc mật khẩu không đúng.",
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
         if not user.is_active:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="User account is disabled"
+                detail="Tài khoản đã bị khóa."
             )
 
         return user
@@ -77,7 +77,7 @@ class AuthService:
         if not verify_password(old_password, user.hashed_password):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Incorrect old password"
+                detail="Mật khẩu hiện tại không đúng."
             )
 
         user.hashed_password = hash_password(new_password)
