@@ -542,3 +542,15 @@ def test_only_a_figure_among_the_best_three_hits_is_looked_at(monkeypatch):
     hits[1]["figure"] = "001.png"
     assert asyncio.run(figures.inspect_top_figure(uuid.uuid4(), "hỏi", hits)) == "phân tích"
     assert looked == ["đoạn 1"]
+
+
+def test_the_first_question_gets_the_instructions_as_a_system_message(client, ai):
+    """Pasted in front of the question, the instructions read as part of it
+    ("công thức tiếng anh" became maths formulas 4/4 times)."""
+    headers = login(client)
+
+    chat(client, headers, content="cho tôi 1 vài công thức tiếng anh")
+
+    messages = ai.calls[-1]["messages"]
+    assert [m["role"] for m in messages] == ["system", "user"]
+    assert messages[-1]["content"] == "cho tôi 1 vài công thức tiếng anh"

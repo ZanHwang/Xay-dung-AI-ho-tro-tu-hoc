@@ -16,10 +16,13 @@ logger = logging.getLogger(__name__)
 # "x^2" is shown literally. So every math-capable prompt carries MATH_RULE.
 # Defined here (not orchestrator.py, which imports llm_manager FROM this
 # module) so orchestrator.py/reading_service.py can import it without a cycle.
+# Worded as a pure display rule: an earlier "Khi viết công thức / biểu thức
+# toán..." made the model read "công thức tiếng Anh" (English grammar
+# structures) as maths formulas in English (measured: 4/4 times).
 MATH_RULE = (
-    "- Khi viết công thức / biểu thức toán, LUÔN bọc bằng $...$ (trong câu) và "
-    "$$...$$ (cô lập) để render dạng toán. Ví dụ: $x^2$, $\\frac{a}{b}$, "
-    "$\\int f(x)\\,dx$, $\\log_2 n$ — KHÔNG viết trần như x^2 hay a/b."
+    "- Quy tắc trình bày (không nói gì về chủ đề câu hỏi): ký hiệu hay biểu thức "
+    "toán học nào xuất hiện trong câu trả lời thì bọc trong $...$ (trong dòng) hoặc "
+    "$$...$$ (riêng dòng), ví dụ $x^2$, $\\frac{a}{b}$ — không viết trần như x^2 hay a/b."
 )
 
 
@@ -204,9 +207,13 @@ class LLMManager:
         kwargs: Dict[str, Any],
     ) -> Tuple[str, Dict[str, Any]]:
         """Builds a proper OpenAI `messages` array: [system?, ...history, user].
-        Without history or images, keeps the legacy single user message built
-        from `system_prompt + prompt` so those callers behave as before."""
-        if history or images:
+        Without history or images (and without `separate_system=True`), keeps
+        the legacy single user message built from `system_prompt + prompt` so
+        those callers (quiz, topics, grading) behave as before. Answers to
+        people always pass separate_system: pasted in front of the question,
+        the instructions read as part of it."""
+        separate = kwargs.pop("separate_system", False)
+        if history or images or (separate and system_prompt):
             messages: List[Dict[str, Any]] = []
             if system_prompt:
                 messages.append({"role": "system", "content": system_prompt})

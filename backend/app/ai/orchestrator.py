@@ -144,12 +144,14 @@ class AIOrchestrator:
         return await llm_manager.generate(
             prompt=prepared.prompt, system_prompt=prepared.system_prompt, history=prepared.history,
             images=prepared.images or None, temperature=prepared.temperature,
+            separate_system=True,
         )
 
     async def answer_stream(self, prepared: PreparedAnswer) -> AsyncIterator[str]:
         async for piece in llm_manager.generate_stream(
             prompt=prepared.prompt, system_prompt=prepared.system_prompt, history=prepared.history,
             images=prepared.images or None, temperature=prepared.temperature,
+            separate_system=True,
         ):
             yield piece
 
