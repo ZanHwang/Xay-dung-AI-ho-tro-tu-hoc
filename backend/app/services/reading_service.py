@@ -16,12 +16,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 from uuid import UUID
 
 from app.models import Document, DocumentStatus, User, ReadingAnnotation, ReadingChatMessage
-from app.schemas.reading import (
-    ReadingAskRequest,
-    ReadingSummarizeRequest,
-    ReadingAnnotationCreate,
-    ReadingChatAppendRequest,
-)
+from app.schemas.reading import ReadingAskRequest, ReadingAnnotationCreate
 from app.ai.rag import RAGPipeline
 from app.ai.llm import llm_manager
 from app.ai.errors import AIUnavailableError
@@ -194,20 +189,6 @@ class ReadingService:
             )
         return document
 
-    async def ask(self, document_id: UUID, user: User, data: ReadingAskRequest) -> Dict[str, Any]:
-        document = self.ready_document(document_id, user.id)
-
-        # A "summarize" request typed into the question box is routed to the
-        # summarization engine (reads the PDF, not RAG) - the panel has no
-        # dedicated summarize button anymore.
-        summary_result = await self._run_summarize_from_ask(document_id, user, data, document)
-        if summary_result:
-            return summary_result
-
-        prepared, figure_note = await self.prepare_ask(document, user, data)
-        answer = await ai_orchestrator.answer(prepared)
-        return {"answer": answer, "sources": prepared.sources, "figure_note": figure_note}
-
     def _reading_history(self, document_id: UUID, user_id: UUID) -> List[Dict[str, Any]]:
         """The last few exchanges of this document's Q&A panel, so "giải thích
         thêm ý 2" means something. The panel saves an exchange only after its
@@ -294,43 +275,6 @@ class ReadingService:
     # ------------------------------------------------------------------
     # Chapter / page-range summary
     # ------------------------------------------------------------------
-
-    async def summarize(
-        self, document_id: UUID, user: User, data: ReadingSummarizeRequest
-    ) -> Dict[str, Any]:
-        document = self._get_document(document_id, user.id)
-        if document.status != DocumentStatus.READY:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Tài liệu chưa sẵn sàng.",
-            )
-        if data.to_page < data.from_page:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Trang kết thúc phải lớn hơn hoặc bằng trang bắt đầu.",
-            )
-        if document.total_pages and data.to_page > document.total_pages:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Tài liệu chỉ có {document.total_pages} trang.",
-            )
-
-        prepared = await self.prepare_summary_answer(document, (data.from_page, data.to_page))
-        summary = await ai_orchestrator.answer(prepared)
-
-        # Persist the summary so it shows up in the notes panel.
-        self.db.add(
-            ReadingAnnotation(
-                user_id=user.id,
-                document_id=document_id,
-                page=data.from_page,
-                text=summary,
-                type="summary",
-            )
-        )
-        self.db.commit()
-
-        return {"summary": summary, "pages": [data.from_page, data.to_page]}
 
     async def _range_texts(
         self, document: Document, from_page: int, to_page: int,
@@ -550,8 +494,24 @@ class ReadingService:
                 detail=e.detail,
             )
 
-    def save_summary(self, document_id: UUID, user: User, rng: tuple, summary: str) -> Dict[str, Any]:
-        """Keep the summary in the notes panel too, and shape the answer."""
+    def save_exchange(
+        self, document_id: UUID, user_id: UUID, question: str, answer: str, *,
+        sources: Optional[List[Dict[str, Any]]] = None, figure_note: Optional[str] = None,
+        kind: Optional[str] = None, label: Optional[str] = None,
+    ) -> None:
+        """A finished question and its answer go to the document's Q&A
+        history, together (one commit) - the panel does not save them itself.
+        Called only once the answer is complete: a failed answer saves nothing."""
+        self.db.add(ReadingChatMessage(user_id=user_id, document_id=document_id, role="user", content=question))
+        self.db.add(ReadingChatMessage(
+            user_id=user_id, document_id=document_id, role="assistant", content=answer,
+            sources=sources or None, figure_note=figure_note, kind=kind, label=label,
+        ))
+        self.db.commit()
+
+    def save_summary(self, document_id: UUID, user: User, rng: tuple, summary: str, question: str) -> Dict[str, Any]:
+        """Keep the summary in the notes panel and in the Q&A history (one
+        commit), and shape the answer."""
         self.db.add(
             ReadingAnnotation(
                 user_id=user.id,
@@ -561,7 +521,9 @@ class ReadingService:
                 type="summary",
             )
         )
-        self.db.commit()
+        self.save_exchange(
+            document_id, user.id, question, summary, kind="summary", label=f"Tóm tắt trang {rng[0]}–{rng[1]}",
+        )
         return {
             "answer": summary,
             "sources": [],
@@ -569,16 +531,6 @@ class ReadingService:
             "kind": "summary",
             "pages": [rng[0], rng[1]],
         }
-
-    async def _run_summarize_from_ask(
-        self, document_id: UUID, user: User, data: ReadingAskRequest, document: Document
-    ) -> Dict[str, Any]:
-        rng = await self.summary_range(document, data)
-        if rng is None:
-            return {}
-        prepared = await self.prepare_summary_answer(document, rng)
-        summary = await ai_orchestrator.answer(prepared)
-        return self.save_summary(document_id, user, rng, summary)
 
     # ------------------------------------------------------------------
     # Per-document Q&A history (D2 - kept OUTSIDE the Tutor system)
@@ -595,37 +547,6 @@ class ReadingService:
             .order_by(ReadingChatMessage.created_at.asc())
             .all()
         )
-
-    def append_chat_history(
-        self, document_id: UUID, user: User, data: ReadingChatAppendRequest
-    ) -> None:
-        """Persist one exchange (user question + optional assistant answer).
-        Either side may be omitted, so the panel can log the user message
-        first and the answer later without a round-trip lock."""
-        self._get_document(document_id, user.id)
-        if data.user_message:
-            self.db.add(
-                ReadingChatMessage(
-                    user_id=user.id,
-                    document_id=document_id,
-                    role="user",
-                    content=data.user_message,
-                )
-            )
-        if data.assistant_message:
-            self.db.add(
-                ReadingChatMessage(
-                    user_id=user.id,
-                    document_id=document_id,
-                    role="assistant",
-                    content=data.assistant_message,
-                    sources=data.sources,
-                    figure_note=data.figure_note,
-                    kind=data.kind,
-                    label=data.label,
-                )
-            )
-        self.db.commit()
 
     # ------------------------------------------------------------------
     # Annotations (notes / highlights / summaries)

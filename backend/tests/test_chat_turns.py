@@ -444,9 +444,9 @@ def test_reading_searches_without_a_cutoff_and_remembers_the_last_exchanges(clie
     db.commit()
     db.close()
 
-    response = client.post(f"/api/reading/{doc_id}/ask", headers=headers, json={"question": "cho ví dụ đi"})
+    got = events(client.post(f"/api/reading/{doc_id}/ask/stream", headers=headers, json={"question": "cho ví dụ đi"}))
 
-    assert response.status_code == 200
+    assert got[-1][0] == "done"
     assert all(s["score_threshold"] is None for s in searches)
     assert "stemming là gì\ncho ví dụ đi" in [s["query"] for s in searches]
     roles = [m["role"] for m in ai.messages()]
@@ -462,6 +462,42 @@ def test_reading_answer_streams(client, ai, searches, reading_doc):
     assert got[-1][0] == "done"
     assert "".join(d["text"] for e, d in got if e == "delta") == "Theo trang 2 "
     assert got[-1][1]["answer"] == "Theo trang 2 "
+    # The server saved the exchange itself (the panel no longer posts it).
+    saved = client.get(f"/api/reading/{doc_id}/chat-history", headers=headers).json()
+    assert [(m["role"], m["content"]) for m in saved] == [("user", "trang 2 nói gì"), ("assistant", "Theo trang 2 ")]
+    assert saved[1]["sources"] and saved[1]["sources"][0]["page"] == "2"
+
+
+def test_a_failed_reading_answer_saves_nothing(client, ai, searches, reading_doc):
+    headers, _, doc_id = reading_doc
+    ai.fail = AIUnavailableError()
+
+    got = events(client.post(f"/api/reading/{doc_id}/ask/stream", headers=headers, json={"question": "trang 2 nói gì"}))
+
+    assert got[-1][0] == "error" and "thử lại" in got[-1][1]["message"]
+    assert client.get(f"/api/reading/{doc_id}/chat-history", headers=headers).json() == []
+
+
+def test_a_document_still_processing_is_not_asked(client, ai, searches, reading_doc):
+    headers, _, doc_id = reading_doc
+    db = TestingSessionLocal()
+    db.get(Document, doc_id).status = DocumentStatus.EXTRACTING
+    db.commit()
+    db.close()
+
+    got = events(client.post(f"/api/reading/{doc_id}/ask/stream", headers=headers, json={"question": "x?"}))
+
+    assert got == [("error", {"message": "Tài liệu chưa sẵn sàng để hỏi (đang xử lý)."})]
+    assert ai.calls == []
+
+
+def test_the_old_reading_routes_are_gone(client, reading_doc):
+    headers, _, doc_id = reading_doc
+    assert client.post(f"/api/reading/{doc_id}/ask", headers=headers, json={"question": "x"}).status_code in (404, 405)
+    assert client.post(f"/api/reading/{doc_id}/summarize", headers=headers,
+                       json={"from_page": 1, "to_page": 2}).status_code in (404, 405)
+    assert client.post(f"/api/reading/{doc_id}/chat-history", headers=headers,
+                       json={"user_message": "x"}).status_code in (404, 405)
 
 
 def _pages_pdf(texts) -> bytes:
@@ -510,6 +546,9 @@ def test_a_summary_reads_the_pdf_once_uses_stored_ocr_and_cuts_nothing(client, a
                              json={"question": "tóm tắt trang 1-21"}))
 
     assert got[-1][0] == "done" and got[-1][1]["kind"] == "summary"
+    saved = client.get(f"/api/reading/{doc_id}/chat-history", headers=headers).json()
+    assert [(m["role"], m.get("kind"), m.get("label")) for m in saved] == [
+        ("user", None, None), ("assistant", "summary", "Tóm tắt trang 1–21")]
     assert opened == [1]
     prompts = [c["prompt"] for c in ai.calls if "Tóm tắt trang" in c["prompt"]]
     assert len(prompts) == 3  # ~58,800 characters -> 3 parts, each summarized

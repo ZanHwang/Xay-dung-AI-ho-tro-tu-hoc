@@ -27,7 +27,6 @@ import type {
 import {
   askReadingQuestionStream,
   listReadingChatHistory,
-  appendReadingChatHistory,
   createAnnotation,
   deleteAnnotation,
 } from "@/features/reading/services/reading-api";
@@ -197,16 +196,8 @@ export function ReadingChat({
         timestamp: nowStamp(),
       };
       onMessages((prev) => (shown ? prev.map((m) => (m.id === answerId ? final : m)) : [...prev, final]));
-      // Persist the exchange (D2). A summary answer is already saved to the
-      // notes panel by the backend; refresh it.
-      appendReadingChatHistory(documentId, {
-        user_message: question,
-        assistant_message: result.answer,
-        sources: result.sources ?? null,
-        figure_note: result.figure_note ?? null,
-        kind: isSummary ? "summary" : null,
-        label: label ?? null,
-      }).catch(() => {});
+      // The server saved this exchange to the document's history (and a
+      // summary to the notes panel too: refresh that).
       if (isSummary) onAnnotationsChanged();
     } catch (err) {
       // Nothing of a broken answer stays on screen.

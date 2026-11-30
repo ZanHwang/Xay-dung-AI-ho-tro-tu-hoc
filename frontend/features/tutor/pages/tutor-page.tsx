@@ -12,7 +12,7 @@ import { MAX_QUESTION_CHARS, QUESTION_TOO_LONG, type ConversationsController } f
 import { ChatImageView } from "../components/chat-image";
 import { ChatMediaControls } from "../components/chat-media-controls";
 import { validateChatAttachments } from "../services/chat-attachments";
-import { formatFileSize } from "@/features/subjects/services/document.service";
+import { formatFileSize } from "@/features/subjects/services/document-api";
 
 type Props = { subjects: Subject[]; chats: ConversationsController; isVisible: boolean; onCreateQuiz: (subjectId: string | null, conversationId: string | null) => void };
 type Editor = { id: string; title: string };

@@ -96,6 +96,15 @@ function sessionLost(reason: SessionLoss): void {
   lossListeners.forEach((listener) => listener(reason));
 }
 
+/** A request came back 401: the session is over (expired, or the password
+ * was changed elsewhere). Also for requests made outside `httpClient` (the
+ * upload's XMLHttpRequest, which reports progress). */
+export function unauthorized(path: string): void {
+  const hadToken = getAuthToken() !== null;
+  clearAuthToken();
+  if (hadToken && !path.startsWith("/auth/")) sessionLost("expired");
+}
+
 // --- Server waking up --------------------------------------------------------
 // The free Render server sleeps after 15 minutes idle; the first request then
 // waits for it to start (up to about a minute). Until one response has come
@@ -233,12 +242,7 @@ async function send(path: string, options: RequestOptions = {}): Promise<Respons
   }
   markAnswered();
 
-  // 401: the session is over (expired, or the password was changed elsewhere).
-  if (response.status === 401) {
-    const hadToken = getAuthToken() !== null;
-    clearAuthToken();
-    if (hadToken && !path.startsWith("/auth/")) sessionLost("expired");
-  }
+  if (response.status === 401) unauthorized(path);
 
   if (!response.ok) {
     let data: unknown = null;
