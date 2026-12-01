@@ -482,29 +482,6 @@ giảng cho người mới học. Mở đầu bằng 1 câu lưu ý ngắn là n
         response = await self.generate(prompt + "\n\n" + MATH_RULE)
         return response.strip()
 
-    async def grade_essay(self, prompt: str, rubric_json: str, essay: str) -> Optional[Dict[str, Any]]:
-        """Ask the LLM to score an essay strictly against a barem (rubric).
-
-        Returns the raw parsed {"scores": [...], "total", "max_total",
-        "overall"} object, or None when the response is unusable (the caller
-        then falls back to 60% of each criterion)."""
-        user_prompt = (
-            f"ĐỀ: {prompt}\n"
-            f"BAREM: {rubric_json}\n"
-            f"BÀI LÀM:\n{essay}"
-        )
-        response = await self._generate_or_empty(
-            user_prompt,
-            system_prompt=(
-                "Bạn là giáo viên chấm tự luận. Chỉ trả JSON, không giải thích: "
-                "{scores:[{criterion, score, max, quote, feedback}], total, max_total, overall}. "
-                "Trích quote đúng câu trong bài làm. Chấm chặt theo barem."
-            ),
-            temperature=0.1,
-            max_tokens=1500,
-        )
-        return self._parse_json_object(response) if response else None
-
 
 # Singleton instance
 llm_manager = LLMManager()

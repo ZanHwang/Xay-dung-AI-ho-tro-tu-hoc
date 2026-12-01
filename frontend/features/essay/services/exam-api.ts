@@ -65,7 +65,9 @@ export interface QuestionGrade {
 export interface SubmissionSummary {
   id: string;
   title: string;
-  state: "graded" | "needs_review" | "finalized";
+  // grading: the AI is still reading and grading it (ask again later);
+  // failed: grading could not finish - analysis.reason says why.
+  state: "grading" | "graded" | "needs_review" | "failed" | "finalized";
   kind: ExamKind | null;
   ai_total: Points | null;
   max_total: Points | null;

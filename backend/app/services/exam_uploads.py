@@ -11,6 +11,10 @@ MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_UPLOAD_BYTES = 24 * 1024 * 1024
 MAX_PAGES = 12
 MAX_FILES_PER_ROLE = 6
+HANDWRITING_DISABLED_MESSAGE = (
+    "Nhận diện bài làm viết tay hoặc bằng ảnh đang tạm tắt. "
+    "Hãy dùng PDF tự luận có chữ có thể chọn và sao chép."
+)
 
 
 @dataclass(frozen=True)
@@ -70,9 +74,13 @@ def render_uploads(uploads: list[ExamUpload]) -> list[ExamPage]:
                     raise HTTPException(422, f"Tổng số trang và ảnh tối đa là {MAX_PAGES}.")
                 for page in document:
                     native_text = ""
-                    if kind == "pdf" and upload.role != "answer":
+                    if kind == "pdf":
                         text = page.get_text("text", sort=True).strip()
-                        if 32 <= len(text) <= 18000 and "\ufffd" not in text and not page.get_image_info() and not page.get_drawings():
+                        if (
+                            1 <= len(text) <= 18000 and "\ufffd" not in text
+                            and not page.get_image_info() and not page.get_drawings()
+                            and page.first_annot is None and page.first_widget is None
+                        ):
                             native_text = text
                     side = max(page.rect.width, page.rect.height)
                     if side <= 0 or side > 12000:

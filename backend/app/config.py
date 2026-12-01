@@ -41,6 +41,13 @@ class Settings(BaseSettings):
     # figure inspection). Must support images - gpt-4o-mini does, and it is
     # the cheapest vision-capable model in the GPT-4o family.
     vision_model: str = "gpt-4o-mini"
+    # Exam grading's own model (reading photos of exams and handwriting, then
+    # grading). Measured 01/12/2026 on two handwritten sets: gpt-4o-mini read
+    # 9,5 m as 0,5 m and dropped words from an answer (no score possible);
+    # gpt-4o read both right, 3-4x faster, about 0,033 USD a submission.
+    exam_vision_model: str = "gpt-4o"
+    # Prefer image OCR for exam uploads, retaining selectable PDF text as a fallback.
+    exam_handwriting_enabled: bool = True
     # How many OCR / figure-caption calls one document runs at once. The
     # account allows 2,000,000 tokens/minute; one scanned page is ~37,000 with
     # gpt-4o-mini, so 4 at a time stays under it while leaving room for chat.

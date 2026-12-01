@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { ExamFilePicker } from "@/features/essay/components/exam-files";
 import { ExamQuestion, ExamResult, ExamStatus, formatPoints } from "@/features/essay/components/exam-result";
 import { examApi, type Assignment, type AssignmentSummary, type Submission, type SubmissionSummary } from "@/features/essay/services/exam-api";
+import { useGradingWatch } from "@/features/essay/services/use-grading-watch";
 import { MarkdownContent } from "@/features/tutor/components/markdown-content";
 import { AssignmentEditor } from "./assignment-editor";
 import { TeacherExamReview } from "./teacher-exam-review";
@@ -74,6 +75,8 @@ function StudentSubmission({
     return () => { current = false; };
   }, [submissionId, refresh]);
 
+  useGradingWatch(result, (next) => setResult((current) => current?.id === next.id ? next : current));
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
@@ -104,7 +107,7 @@ function StudentSubmission({
   return (
     <form className="space-y-3" onSubmit={submit}>
       <ExamFilePicker label="Bài làm của bạn" tone="cover-violet" files={files} onChange={setFiles} disabled={busy} />
-      <Button type="submit" disabled={!files.length || busy}><Sparkles /> {busy ? "Đang nhận diện và chấm…" : "Nộp bài để AI chấm"}</Button>
+      <Button type="submit" disabled={!files.length || busy}><Sparkles /> {busy ? "Đang nộp bài…" : "Nộp bài để AI chấm"}</Button>
       {error ? <p role="alert" className="error-box">{error}</p> : null}
     </form>
   );
@@ -144,6 +147,8 @@ function TeacherSubmissions({ classId, assignment }: { classId: string; assignme
     });
     return () => { current = false; };
   }, [focusedId, refresh]);
+
+  useGradingWatch(result, (next) => updateResult(next));
 
   function updateResult(submission: Submission) {
     setResult((previous) => previous?.id === submission.id ? submission : previous);

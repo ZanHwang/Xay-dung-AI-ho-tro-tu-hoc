@@ -2,50 +2,95 @@
 
 - `parse_rubric`: accept a list [{criterion, max}] or a multi-line string
   like "Ý 1 - 2đ\\nÝ 2 - 3đ".
-- `grade`: ask the LLM to score strictly against the barem.
-- Batch variant grades every pending essay in a class (teacher).
+- `grade`: the same grader as written exam answers (exam_grading.grade_question):
+  every point above 0 must quote the essay verbatim, the scores follow the
+  barem's criteria one by one, and an unusable answer is never saved.
 """
+import asyncio
 import json
 import math
 import re
+import unicodedata
+from decimal import Decimal
 from typing import Any, List, Optional
 from uuid import UUID
 
 from sqlalchemy.orm import Session
 from fastapi import HTTPException
-from app.models import Essay, Subject, User
+from app.models import Essay, Subject
+from app.schemas.exam import Criterion, GradingKey, Question, RecognizedAnswer
 from app.services.essay_arithmetic import grade_calculation
+from app.services.exam_grading import ReviewRequired, grade_question
+
+# The shared grader's limits (schemas/exam.py): at most 12 criteria, points in
+# hundredths, a question worth at most 100.
+MAX_CRITERIA = 12
+MAX_TOTAL = 100
+# What one "Chấm bài này" may send to the AI (the page counts the same).
+# The essay limit is the grader's own (RecognizedAnswer.text).
+LIMITS = {"prompt": (5000, "Đề bài"), "rubric": (3000, "Barem"), "essay": (16000, "Bài làm")}
+
+
+def check_lengths(prompt: str, rubric: Any, essay: str) -> None:
+    rubric_text = rubric if isinstance(rubric, str) else json.dumps(rubric, ensure_ascii=False, default=str)
+    for field, value in (("prompt", prompt), ("rubric", rubric_text), ("essay", essay)):
+        limit, name = LIMITS[field]
+        if len(value.strip()) > limit:
+            raise HTTPException(422, f"{name} tối đa {limit:,} ký tự (hiện có {len(value.strip()):,}).".replace(",", "."))
+
+
+def criterion_key(name: str) -> str:
+    return unicodedata.normalize("NFC", " ".join(name.split())).casefold()
+
 
 def parse_rubric(rubric: Any) -> List[dict]:
-    """Accept list [{criterion, max}] or a string with one 'Ý - Nđ' per line."""
-    if isinstance(rubric, list):
-        out = []
-        for x in rubric:
-            if isinstance(x, dict):
-                out.append({"criterion": str(x.get("criterion", "")),
-                            "max": float(x.get("max", 1))})
-            else:
-                out.append({"criterion": str(x), "max": 1.0})
-        return out or [{"criterion": "Nội dung", "max": 10.0}]
+    """Parse every criterion; never discard bad lines or invent a default rubric."""
     if isinstance(rubric, str):
         items = []
         for line in rubric.splitlines():
-            m = re.match(r"\s*(.+?)\s*[-:]\s*(\d+(?:[.,]\d+)?)\s*đ?", line.strip())
-            if m:
-                items.append({"criterion": m.group(1),
-                              "max": float(m.group(2).replace(",", "."))})
-        return items or [{"criterion": rubric.strip() or "Nội dung", "max": 10.0}]
-    return [{"criterion": "Nội dung", "max": 10.0}]
+            if not line.strip():
+                continue
+            match = re.fullmatch(
+                r"\s*(.+?)\s*[-:]\s*([+-]?\d+(?:[.,]\d+)?)\s*(?:điểm|đ)?\s*",
+                line, flags=re.IGNORECASE,
+            )
+            if not match:
+                raise ValueError("Invalid rubric line")
+            items.append({"criterion": match[1], "max": match[2].replace(",", ".")})
+        rubric = items
+    if not isinstance(rubric, list) or not rubric:
+        raise ValueError("A nonempty rubric is required")
+    parsed = []
+    seen = set()
+    for item in rubric:
+        if not isinstance(item, dict) or not isinstance(item.get("criterion"), str):
+            raise ValueError("A criterion name is required")
+        name = item["criterion"].strip()
+        key = criterion_key(name)
+        maximum = item.get("max")
+        if not key or key in seen or isinstance(maximum, bool):
+            raise ValueError("Invalid or duplicate criterion")
+        maximum = float(maximum)
+        if not math.isfinite(maximum) or maximum <= 0 or Decimal(str(maximum)) != Decimal(str(maximum)).quantize(Decimal("0.01")):
+            raise ValueError("Invalid maximum points")
+        seen.add(key)
+        parsed.append({"criterion": name, "max": maximum})
+    if len(parsed) > MAX_CRITERIA or not math.isfinite(sum(item["max"] for item in parsed)):
+        raise ValueError("Invalid total points")
+    if sum(Decimal(str(item["max"])) for item in parsed) > MAX_TOTAL:
+        raise ValueError("Total points too large")
+    return parsed
 
 
 def validated_rubric(rubric: Any) -> list[dict]:
     try:
-        parsed = parse_rubric(rubric)
-        if all(math.isfinite(item["max"]) and item["max"] > 0 for item in parsed):
-            return parsed
+        return parse_rubric(rubric)
     except (TypeError, ValueError, OverflowError):
         pass
-    raise HTTPException(422, "Điểm tối đa trong barem phải là số dương hợp lệ.")
+    raise HTTPException(
+        422, "Barem cần 1–12 tiêu chí, tên không trùng, điểm là số dương (tối đa 2 chữ số thập phân) "
+        "và tổng không quá 100. Mỗi dòng nhập theo dạng: Tên tiêu chí - số điểm.",
+    )
 
 
 class EssayService:
@@ -55,41 +100,40 @@ class EssayService:
     # -- grading core -------------------------------------------------------
 
     async def _grade_one(self, prompt: str, rubric: List[dict], essay_text: str):
-        """Return (scores, total, overall, mode) — shared by single + batch."""
+        """Return (scores, total, overall, mode, correction)."""
         calculation = grade_calculation(prompt, rubric, essay_text)
         if calculation is not None:
             score = calculation["score"]
             overall = "Kết quả đúng." if score else "Kết quả chưa đúng."
-            return [calculation], score, overall, "calculation"
+            return [calculation], score, overall, "calculation", ""
 
-        from app.ai.llm import llm_manager
-        parsed = await llm_manager.grade_essay(prompt, json.dumps(rubric, ensure_ascii=False), essay_text)
-        if (
-            isinstance(parsed, dict)
-            and isinstance(parsed.get("scores"), list)
-            and len(parsed["scores"]) == len(rubric)
-            and all(isinstance(score, dict) for score in parsed["scores"])
-        ):
-            scores = []
-            for s, r in zip(parsed["scores"], rubric):
-                raw_score = s.get("score")
-                try:
-                    score_val = float(raw_score)
-                except (TypeError, ValueError, OverflowError):
-                    break
-                if not (0 <= score_val <= r["max"]):
-                    break
-                scores.append({
-                    "criterion": r["criterion"],
-                    "score": score_val,
-                    "max": r["max"],
-                    "quote": (str(s.get("quote") or ""))[:300],
-                    "feedback": str(s.get("feedback") or ""),
-                })
-            if len(scores) == len(rubric):
-                total = round(sum(s["score"] for s in scores), 2)
-                return scores, total, str(parsed.get("overall", "")).strip(), "llm"
-        raise HTTPException(503, "AI chưa trả điểm hợp lệ. Hãy thử chấm lại.")
+        # The essay is the answer itself (already text, nothing to read), so
+        # it goes straight to the grader the written exam answers use.
+        question = Question(
+            id="1", prompt=prompt,
+            max_points=sum((Decimal(str(item["max"])) for item in rubric), Decimal(0)),
+        )
+        key = GradingKey(
+            id="1", solution="Chấm theo barem.",
+            rubric=[Criterion(label=item["criterion"], max_points=Decimal(str(item["max"]))) for item in rubric],
+        )
+        answer = RecognizedAnswer(id="1", status="answered", text=essay_text)
+        try:
+            grade = await grade_question(question, answer, key, "ai", asyncio.Semaphore(1))
+        except ReviewRequired as exc:
+            raise HTTPException(503, f"{exc} Hãy thử chấm lại.") from exc
+        scores = [
+            {
+                "criterion": item["criterion"],
+                "score": float(mark.points),
+                "max": item["max"],
+                "quote": mark.quote[:300],
+                "feedback": mark.feedback,
+            }
+            for item, mark in zip(rubric, grade.criteria)
+        ]
+        total = round(sum(score["score"] for score in scores), 2)
+        return scores, total, grade.feedback, "llm", grade.correction
 
     # -- single-essay grade + store ----------------------------------------
 
@@ -106,6 +150,7 @@ class EssayService:
             raise HTTPException(status_code=400, detail="Bài làm trống")
         if not (prompt or "").strip():
             raise HTTPException(status_code=400, detail="Thiếu đề bài")
+        check_lengths(prompt, rubric, essay_text)
 
         if subject_id is not None:
             subject = self.db.query(Subject).filter(
@@ -115,7 +160,7 @@ class EssayService:
 
         parsed_rubric = validated_rubric(rubric)
         max_total = sum(r["max"] for r in parsed_rubric)
-        scores, total, overall, mode = await self._grade_one(prompt, parsed_rubric, essay_text)
+        scores, total, overall, mode, correction = await self._grade_one(prompt, parsed_rubric, essay_text)
 
         essay = Essay(
             subject_id=subject_id,
@@ -127,7 +172,7 @@ class EssayService:
             total=total,
             max_total=max_total,
             feedback=json.dumps(
-                {"scores": scores, "overall": overall}, ensure_ascii=False),
+                {"scores": scores, "overall": overall, "correction": correction}, ensure_ascii=False),
             status="graded",
         )
         self.db.add(essay)
@@ -143,92 +188,7 @@ class EssayService:
             "mode": mode,
         }
 
-    # -- batch grading (teacher) ------------------------------------------
-
-    async def grade_batch(
-        self,
-        teacher_id: UUID,
-        class_id: UUID,
-        prompt: str,
-        rubric: Any,
-    ) -> dict:
-        from app.models import ClassRoom, Enrollment
-        room = (
-            self.db.query(ClassRoom)
-            .filter(ClassRoom.id == class_id, ClassRoom.teacher_id == teacher_id)
-            .first()
-        )
-        if not room:
-            raise HTTPException(status_code=404, detail="Không tìm thấy lớp hoặc không phải lớp của bạn")
-
-        parsed_rubric = validated_rubric(rubric)
-        max_total = sum(r["max"] for r in parsed_rubric)
-
-        # The class's students (teacher auto-enrolls themselves; grade everyone
-        # enrolled who has a pending essay).
-        pending = (
-            self.db.query(Essay)
-            .join(Enrollment, Enrollment.user_id == Essay.user_id)
-            .filter(
-                Enrollment.class_id == class_id,
-                Essay.class_id == class_id,
-                Essay.status == "pending",
-            )
-            .all()
-        )
-        if not pending:
-            return {"graded": 0, "total": 0, "average": 0}
-
-        graded = 0
-        running = 0.0
-        for e in pending:
-            scores, total, overall, _mode = await self._grade_one(prompt, parsed_rubric, e.essay)
-            e.total = total
-            e.max_total = max_total
-            e.feedback = json.dumps(
-                {"scores": scores, "overall": overall}, ensure_ascii=False)
-            e.status = "graded"
-            graded += 1
-            running += total
-        self.db.commit()
-        return {
-            "graded": graded,
-            "total": len(pending),
-            "average": round(running / graded, 2) if graded else 0,
-        }
-
     # -- list -------------------------------------------------------------
-
-    def pending_for_class(self, class_id: UUID, teacher_id: UUID) -> List[dict]:
-        """The class's pending essays, tagged with the student's name - only
-        for the class's own teacher (they hold students' full essay text)."""
-        from app.models import ClassRoom, Enrollment
-        room = (
-            self.db.query(ClassRoom)
-            .filter(ClassRoom.id == class_id, ClassRoom.teacher_id == teacher_id)
-            .first()
-        )
-        if not room:
-            raise HTTPException(status_code=404, detail="Không tìm thấy lớp hoặc không phải lớp của bạn")
-        rows = (
-            self.db.query(Essay, User)
-            .join(Enrollment, Enrollment.user_id == Essay.user_id)
-            .join(User, User.id == Essay.user_id)
-            .filter(Enrollment.class_id == class_id, Essay.class_id == class_id, Essay.status == "pending")
-            .order_by(Essay.created_at.asc())
-            .all()
-        )
-        return [
-            {
-                "id": e.id,
-                "student": u.full_name,
-                "prompt": e.prompt,
-                "essay": e.essay,
-                "status": e.status,
-                "created_at": e.created_at,
-            }
-            for e, u in rows
-        ]
 
     def list_for_user(self, user_id: UUID, class_id: Optional[UUID] = None) -> List[dict]:
         q = self.db.query(Essay).filter(Essay.user_id == user_id)

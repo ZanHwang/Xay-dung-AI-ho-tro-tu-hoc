@@ -17,6 +17,8 @@ export function formatPoints(points: Points): string {
 }
 
 export function ExamStatus({ state }: { state: SubmissionSummary["state"] }) {
+  if (state === "grading") return <span className="pill pill-blue">Đang chấm…</span>;
+  if (state === "failed") return <span className="pill pill-red">Chưa chấm được</span>;
   if (state === "needs_review") return <span className="pill pill-amber">Cần kiểm tra</span>;
   if (state === "finalized") return <span className="pill pill-green">Đã chốt</span>;
   return <span className="pill pill-blue">Đã chấm AI</span>;
@@ -50,6 +52,7 @@ export function ExamResult({ result }: { result: Submission }) {
   const officialById = new Map(official?.scores.map((score) => [score.id, score]));
   const reviewById = new Map((analysis.review_items ?? []).map((item) => [item.id, item.reason]));
   const partial = result.ai_total === null && analysis.grades.length > 0;
+  const partialWritten = partial && result.kind !== "multiple_choice";
   const checkedOnly = result.ai_total === null && reviewById.size > 0;
   const correctCount = analysis.grades.filter((grade) => Number(grade.points) === Number(grade.max_points)).length;
   return (
@@ -58,7 +61,8 @@ export function ExamResult({ result }: { result: Submission }) {
         {result.ai_total !== null && !partial ? <span className="score-pen big">{formatPoints(result.ai_total)}</span> : null}
         <div className="min-w-0 flex-1">
           <h3>
-            {partial ? `${correctCount} / ${analysis.grades.length} câu đúng`
+            {partialWritten ? `Đã chấm ${analysis.grades.length} / ${analysis.questions.length} câu`
+              : partial ? `${correctCount} / ${analysis.grades.length} câu đúng`
               : result.ai_total === null ? "Chưa có điểm"
               : result.max_total !== null ? `trên ${formatPoints(result.max_total)} điểm` : "điểm"}
           </h3>
@@ -77,7 +81,14 @@ export function ExamResult({ result }: { result: Submission }) {
           <p className="mt-1 text-2xl font-semibold tabular-nums">{formatPoints(official.total)}</p>
         </div>
       ) : null}
-      {analysis.reason ? <p role="status" className="banner banner-info">{analysis.reason}</p> : null}
+      {analysis.reason ? (
+        result.state === "failed"
+          ? <p role="alert" className="error-box">{analysis.reason}</p>
+          : <p role="status" className="banner banner-info">{analysis.reason}</p>
+      ) : null}
+      {result.state === "grading" ? (
+        <p className="meta">Bạn có thể rời trang này: bài vẫn được chấm và kết quả được lưu lại.</p>
+      ) : null}
       {official?.comment ? (
         <div>
           <h4 className="font-semibold">Nhận xét của giáo viên</h4>
@@ -114,9 +125,9 @@ export function ExamResult({ result }: { result: Submission }) {
         return (
           <article key={question.id} className="graded space-y-3">
             <div className="flex flex-wrap justify-between gap-2">
-              <ExamQuestion question={question} showPoints={!checkedOnly} />
+              <ExamQuestion question={question} showPoints={!checkedOnly || !Object.keys(question.options).length} />
               <div className="flex flex-wrap items-start gap-1.5">
-                {grade ? <span className={`pill ${Number(grade.points) >= Number(grade.max_points) ? "pill-green" : Number(grade.points) > 0 ? "pill-amber" : "pill-red"}`}>{partial
+                {grade ? <span className={`pill ${Number(grade.points) >= Number(grade.max_points) ? "pill-green" : Number(grade.points) > 0 ? "pill-amber" : "pill-red"}`}>{partial && Object.keys(question.options).length > 0
                   ? (Number(grade.points) === Number(grade.max_points) ? "Đúng" : "Sai")
                   : `AI ${formatPoints(grade.points)} / ${formatPoints(grade.max_points)}`}</span> : null}
                 {score ? <span className="pill pill-blue">Chính thức {formatPoints(score.points)} / {formatPoints(question.max_points)}</span> : null}

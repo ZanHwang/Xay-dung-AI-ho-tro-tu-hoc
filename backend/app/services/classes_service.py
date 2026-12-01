@@ -3,14 +3,14 @@
 - A teacher (role="teacher") creates a class; a 6-char join code is
   generated and the teacher auto-enrolls.
 - Students join by code.
-- The teacher can batch-grade the class's pending essays (see
-  EssayService.grade_batch).
+- Exams given to the class: ExamService (exam_service.py).
 """
-import random
+import secrets
 import string
 from typing import List, Optional
 from uuid import UUID
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from fastapi import HTTPException, status
 from app.models import ClassRoom, Enrollment, User
@@ -19,7 +19,8 @@ _CODE_CHARS = string.ascii_uppercase + string.digits
 
 
 def _new_code() -> str:
-    return "".join(random.choices(_CODE_CHARS, k=6))
+    # The code is what lets someone into a class: not guessable from earlier ones.
+    return "".join(secrets.choice(_CODE_CHARS) for _ in range(6))
 
 
 class ClassService:
@@ -60,14 +61,26 @@ class ClassService:
             .all()
         )
 
-    def _out(self, room: ClassRoom) -> dict:
-        members = self._members(room.id)
+    def _counts(self, class_ids: List[UUID]) -> dict:
+        """Members per class, counted by the database in one query."""
+        if not class_ids:
+            return {}
+        return dict(
+            self.db.query(Enrollment.class_id, func.count(Enrollment.id))
+            .filter(Enrollment.class_id.in_(class_ids))
+            .group_by(Enrollment.class_id)
+            .all()
+        )
+
+    def _out(self, room: ClassRoom, count: Optional[int] = None) -> dict:
+        if count is None:
+            count = self._counts([room.id]).get(room.id, 0)
         return {
             "id": room.id,
             "name": room.name,
             "code": room.code,
             "teacher_id": room.teacher_id,
-            "students": len(members),
+            "students": count,
         }
 
     # -- endpoints ----------------------------------------------------------
@@ -87,7 +100,8 @@ class ClassService:
             )
             .all()
         )
-        return [self._out(r) for r in rooms]
+        counts = self._counts([room.id for room in rooms])
+        return [self._out(room, counts.get(room.id, 0)) for room in rooms]
 
     def create_class(self, user: User, name: str) -> dict:
         self.require_teacher(user)
@@ -122,15 +136,9 @@ class ClassService:
             self.db.commit()
         return self._out(room)
 
-    def members(self, class_id: UUID, teacher_id: UUID) -> List[dict]:
-        """Members with their emails - only for the class's own teacher."""
-        room = (
-            self.db.query(ClassRoom)
-            .filter(ClassRoom.id == class_id, ClassRoom.teacher_id == teacher_id)
-            .first()
-        )
-        if not room:
-            raise HTTPException(status_code=404, detail="Không tìm thấy lớp hoặc không phải lớp của bạn")
+    def members(self, class_id: UUID) -> List[dict]:
+        """Members with their emails - the caller has checked (require_owner)
+        that this is the class's own teacher."""
         return [
             {"id": m.id, "name": m.full_name, "email": m.email, "role": m.role}
             for m in self._members(class_id)

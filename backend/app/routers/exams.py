@@ -5,12 +5,13 @@ from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFil
 from pydantic import BaseModel, Field
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.database import get_db
 from app.models import User
 from app.models.exam import ExamSubmission
 from app.schemas.exam import AssignmentIn, AssignmentOut, AssignmentSummary, FinalizeIn, SubmissionOut, SubmissionSummary
-from app.services.exam_service import ExamService
+from app.services.exam_service import ExamService, file_content
 from app.services.exam_uploads import collect_uploads
 from app.utils.security import get_current_user
 
@@ -21,11 +22,19 @@ class RegradeIn(BaseModel):
     revision: int = Field(ge=1)
 
 
+# The exam tables are installed once per database (install_exam_schema.py).
+# Checked until they are found, then remembered: no extra query per request.
+_tables_found = False
+
+
 def get_exam_service(
     db: Session = Depends(get_db), _user: User = Depends(get_current_user),
 ) -> ExamService:
-    if not inspect(db.connection()).has_table(ExamSubmission.__tablename__):
-        raise HTTPException(503, "Chưa cài đặt schema chấm bài thi trên cơ sở dữ liệu này.")
+    global _tables_found
+    if not _tables_found:
+        if not inspect(db.connection()).has_table(ExamSubmission.__tablename__):
+            raise HTTPException(503, "Chưa cài đặt schema chấm bài thi trên cơ sở dữ liệu này.")
+        _tables_found = True
     return ExamService(db)
 
 
@@ -64,12 +73,13 @@ async def regrade_personal(
 
 
 @router.get("/exams/submissions/{submission_id}/files/{file_id}")
-def submission_file(
+async def submission_file(
     submission_id: UUID, file_id: UUID,
     user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service),
 ):
-    file = service.file(submission_id, file_id, user)
-    return Response(file.content, media_type=file.media_type, headers={
+    file = await run_in_threadpool(service.file, submission_id, file_id, user)
+    content = await file_content(file)
+    return Response(content, media_type=file.media_type, headers={
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(file.name, safe='')}",
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
@@ -115,7 +125,7 @@ async def submit_classwork(
     class_id: UUID, assignment_id: UUID, answer_files: list[UploadFile] = File(...),
     user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service),
 ):
-    assignment = service.assignment_for_submission(class_id, assignment_id, user)
+    assignment = await run_in_threadpool(service.assignment_for_submission, class_id, assignment_id, user)
     uploads, pages = await collect_uploads({"answer": answer_files})
     return await service.submit(user, uploads, pages, assignment)
 

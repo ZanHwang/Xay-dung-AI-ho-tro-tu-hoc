@@ -2,6 +2,7 @@
 No real HTTP: OpenAI answers come from httpx.MockTransport, Qdrant is a fake client."""
 import asyncio
 import io
+import json
 import uuid
 
 import httpx
@@ -13,7 +14,7 @@ from starlette.datastructures import Headers, UploadFile
 from app.ai import embedding as embedding_module
 from app.ai import vision
 from app.ai.embedding import EmbeddingProvider
-from app.ai.errors import AIAccountError, QUOTA_MESSAGE
+from app.ai.errors import AIAccountError, AIServiceError, QUOTA_MESSAGE
 from app.ai.qdrant_store import QdrantStore
 from app.config import settings
 from app.services import document_service, quiz_service
@@ -38,6 +39,8 @@ def openai(monkeypatch, module, replies):
 
     real = httpx.AsyncClient
     monkeypatch.setattr(module.httpx, "AsyncClient", lambda *a, **k: real(*a, transport=httpx.MockTransport(handler), **k))
+    if hasattr(module, "_http"):  # vision shares the chat calls' connection pool
+        monkeypatch.setattr(module, "_http", lambda: real(transport=httpx.MockTransport(handler)))
 
     async def no_sleep(seconds):
         state["slept"].append(seconds)
@@ -79,6 +82,28 @@ def test_query_time_figure_look_just_returns_nothing_without_quota(monkeypatch):
 
 def test_the_ocr_prompt_asks_for_figure_lines():
     assert vision.FIGURE_LINE in vision.OCR_PROMPT
+
+
+def test_exam_requires_a_key_before_calling_the_ai(monkeypatch):
+    monkeypatch.setattr(settings, "openai_api_key", "")
+
+    def unexpected_client(*args, **kwargs):
+        raise AssertionError("Missing credentials must not make an AI request.")
+
+    monkeypatch.setattr(vision.httpx, "AsyncClient", unexpected_client)
+    with pytest.raises(AIAccountError, match="OPENAI_API_KEY"):
+        asyncio.run(vision.exam_json("Đọc bài làm", b"jpeg"))
+
+
+@pytest.mark.parametrize("reply,message,attempts", [
+    (QUOTA, "hết hạn mức", 1), ((401, {}), "không hợp lệ", 1),
+    ((503, {}), "Dịch vụ AI", 3),
+])
+def test_exam_surfaces_ai_failures_instead_of_an_unreadable_page(monkeypatch, reply, message, attempts):
+    state = openai(monkeypatch, vision, [reply])
+    with pytest.raises(AIServiceError, match=message):
+        asyncio.run(vision.exam_json("Đọc bài làm", b"jpeg"))
+    assert len(state["requests"]) == attempts
 
 
 # ---------------------------------------------------------------- embeddings (VĐ7)
@@ -247,3 +272,13 @@ def test_topic_detection_runs_once_while_a_page_is_polled(monkeypatch):
 
     asyncio.run(poll_three_times())
     assert started == [document_id]
+
+
+def test_exam_grading_uses_its_own_model_and_documents_keep_theirs(monkeypatch):
+    state = openai(monkeypatch, vision, [OCR_OK])
+    monkeypatch.setattr(settings, "vision_model", "doc-model")
+    monkeypatch.setattr(settings, "exam_vision_model", "exam-model")
+    asyncio.run(vision.ocr_page(b"png"))
+    asyncio.run(vision.exam_json("Đọc bài làm", b"jpeg"))
+    models = [json.loads(request.content)["model"] for request in state["requests"]]
+    assert models == ["doc-model", "exam-model"]

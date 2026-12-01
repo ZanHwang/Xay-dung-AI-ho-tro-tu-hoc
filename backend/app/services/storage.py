@@ -164,4 +164,13 @@ def chat_attachment_key(user_id, attachment_id) -> str:
     return f"chat/{user_id}/{attachment_id}"
 
 
+def exam_file_key(user_id, submission_id, file_id) -> str:
+    """One uploaded file of an exam submission (exam, answer or official key)."""
+    return f"exams/{user_id}/{submission_id}/{file_id}"
+
+
+def exam_submission_prefix(user_id, submission_id) -> str:
+    return f"exams/{user_id}/{submission_id}/"
+
+
 storage = Storage()
