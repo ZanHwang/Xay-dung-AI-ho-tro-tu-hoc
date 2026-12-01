@@ -66,24 +66,11 @@ function GradeSample() {
   );
 }
 
-function ClassSample() {
-  return (
-    <div className="sample class-sample">
-      <p className="code-card cover-cyan"><span>Mã lớp</span><b>QH7K2M</b></p>
-      <dl className="criteria">
-        <div><dt>Lê Thu Hà</dt><dd><span className="pill pill-green">Đã chốt</span></dd></div>
-        <div><dt>Trần Gia Bảo</dt><dd><span className="pill pill-amber">Cần kiểm tra</span></dd></div>
-      </dl>
-    </div>
-  );
-}
-
 const features = [
   { title: "Hỏi đáp trên tài liệu của bạn", text: "Tải tài liệu PDF lên rồi hỏi. Câu trả lời kèm tên tài liệu và số trang; khi AI dùng kiến thức chung thì ghi rõ.", Sample: AskSample },
   { title: "Lộ trình theo từng tài liệu", text: "Mỗi tài liệu được chia thành các chủ đề. Đạt 70% bài luyện tập thì mở chủ đề tiếp theo.", Sample: PathSample },
   { title: "Quiz và nhắc ôn đúng hạn", text: "Tạo quiz từ tài liệu. Những câu đã làm được nhắc lại thưa dần, đến hạn thì hiện ngay trên trang đầu.", Sample: ReviewSample },
   { title: "Chấm bài có giải thích", text: "Gửi ảnh hoặc PDF bài trắc nghiệm, tự luận, hay gõ thẳng bài viết vào. AI chấm từng phần và chỉ chỗ cần sửa.", Sample: GradeSample },
-  { title: "Lớp học cho giáo viên", text: "Tạo lớp, gửi mã cho học sinh và giao đề. AI chấm trước, giáo viên xem lại rồi chốt điểm.", Sample: ClassSample },
 ];
 
 const covers = [
@@ -130,7 +117,7 @@ export function LandingPage() {
             <div className="peek-window" aria-hidden="true">
               <div className="peek-side">
                 <b>TuHoc</b>
-                {["Hôm nay", "Hỏi AI", "Chấm bài", "Lớp học"].map((item, index) => (
+                {["Hôm nay", "Hỏi AI", "Chấm bài"].map((item, index) => (
                   <span key={item} className={index === 0 ? "on" : undefined}>{item}</span>
                 ))}
               </div>

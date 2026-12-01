@@ -13,7 +13,7 @@ class User(Base):
     email = Column(String(255), unique=True, index=True, nullable=False)
     hashed_password = Column(String(255), nullable=False)
     full_name = Column(String(255), nullable=False)
-    role = Column(String(20), nullable=False, default="student")  # student | teacher
+    role = Column(String(20), nullable=False, default="student")  # always "student": classes and teachers were removed (01/12/2026)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -26,5 +26,3 @@ class User(Base):
     documents = relationship("Document", back_populates="user", cascade="all, delete-orphan")
     quiz_results = relationship("QuizResult", back_populates="user", cascade="all, delete-orphan")
     reviews = relationship("Review", back_populates="user", cascade="all, delete-orphan")
-    classes = relationship("ClassRoom", back_populates="teacher", cascade="all, delete-orphan")
-    enrollments = relationship("Enrollment", back_populates="user", cascade="all, delete-orphan")

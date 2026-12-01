@@ -5,12 +5,12 @@ import os
 from sqlalchemy import create_engine
 
 from app.database import Base
-from app.models.exam import ExamAssignment, ExamFile, ExamSubmission
+from app.models.exam import ExamFile, ExamSubmission
 
 
 def install_exam_schema(bind) -> None:
     Base.metadata.create_all(
-        bind, tables=[ExamAssignment.__table__, ExamSubmission.__table__, ExamFile.__table__]
+        bind, tables=[ExamSubmission.__table__, ExamFile.__table__]
     )
 
 

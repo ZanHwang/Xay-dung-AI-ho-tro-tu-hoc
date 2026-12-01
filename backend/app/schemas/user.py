@@ -22,9 +22,6 @@ class UserBase(BaseModel):
 class UserCreate(UserBase):
     password: str = Field(..., min_length=6, max_length=100)
     confirm_password: str
-    # v2 two-role model: students study; teachers create classes + batch-grade
-    # essays. Invalid values fall back to "student" at validation time.
-    role: str = Field(default="student", pattern=r"^(student|teacher)$")
 
     def validate_passwords_match(self):
         if self.password != self.confirm_password:

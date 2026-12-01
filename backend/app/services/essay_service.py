@@ -141,7 +141,6 @@ class EssayService:
         self,
         user_id: UUID,
         subject_id: Optional[UUID],
-        class_id: Optional[UUID],
         prompt: str,
         rubric: Any,
         essay_text: str,
@@ -165,7 +164,6 @@ class EssayService:
         essay = Essay(
             subject_id=subject_id,
             user_id=user_id,
-            class_id=class_id,
             prompt=prompt,
             rubric=json.dumps(parsed_rubric, ensure_ascii=False),
             essay=essay_text,
@@ -190,10 +188,8 @@ class EssayService:
 
     # -- list -------------------------------------------------------------
 
-    def list_for_user(self, user_id: UUID, class_id: Optional[UUID] = None) -> List[dict]:
+    def list_for_user(self, user_id: UUID) -> List[dict]:
         q = self.db.query(Essay).filter(Essay.user_id == user_id)
-        if class_id:
-            q = q.filter(Essay.class_id == class_id)
         rows = q.order_by(Essay.created_at.desc()).all()
         return [self._out(e) for e in rows]
 
@@ -206,7 +202,6 @@ class EssayService:
         return {
             "id": e.id,
             "subject_id": e.subject_id,
-            "class_id": e.class_id,
             "prompt": e.prompt,
             "rubric": _loads(e.rubric),
             "essay": e.essay,

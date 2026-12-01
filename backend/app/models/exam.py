@@ -1,36 +1,22 @@
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, LargeBinary, String, Text
 from sqlalchemy.types import Uuid
 
 from app.database import Base
 
 
-class ExamAssignment(Base):
-    __tablename__ = "exam_assignments"
+class ExamSubmission(Base):
+    __tablename__ = "exam_submissions"
+    # Databases made before 01/12/2026 also hold the unused class columns
+    # `assignment_id` and `official` (classes and teachers were removed).
     __table_args__ = {"info": {"explicit_install": True}}
 
     id = Column(Uuid, primary_key=True, default=uuid4)
-    class_id = Column(Uuid, ForeignKey("class_rooms.id", ondelete="CASCADE"), nullable=False, index=True)
-    title = Column(String(160), nullable=False)
-    questions = Column(Text, nullable=False)
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
-
-
-class ExamSubmission(Base):
-    __tablename__ = "exam_submissions"
-    __table_args__ = (
-        UniqueConstraint("assignment_id", "user_id", name="uq_exam_submission_student"),
-        {"info": {"explicit_install": True}},
-    )
-
-    id = Column(Uuid, primary_key=True, default=uuid4)
-    assignment_id = Column(Uuid, ForeignKey("exam_assignments.id", ondelete="CASCADE"), nullable=True, index=True)
     user_id = Column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     title = Column(String(160), nullable=False)
     analysis = Column(Text, nullable=False)
-    official = Column(Text, nullable=True)
     revision = Column(Integer, nullable=False, default=1)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 

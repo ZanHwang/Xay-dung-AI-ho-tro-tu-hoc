@@ -16,7 +16,7 @@ from app.config import settings
 from app.database import Base, get_db
 from app.install_exam_schema import install_exam_schema
 from app.main import app
-from app.models import Essay, User
+from app.models import User
 from app.models.exam import ExamFile, ExamSubmission
 from app.schemas.exam import GradingKey
 from app.services import exam_grading
@@ -1010,94 +1010,6 @@ def test_calculation_does_not_replace_rubrics_that_assess_explanation(exam_db, m
     assert "Giải thích cách tính" in calls[0] and '"answer": "x = 1"' in calls[0]
 
 
-def test_classroom_submit_review_regrade_and_finalize(exam_db, monkeypatch):
-    engine, client = exam_db
-    install_exam_schema(engine)
-    _, teacher = account(engine, "Giáo viên", "teacher")
-    _, other_teacher = account(engine, "Giáo viên khác", "teacher")
-    student_id, student = account(engine, "Học sinh")
-    _, other_student = account(engine, "Bạn cùng lớp")
-    _, outsider = account(engine, "Người ngoài")
-    room = client.post("/api/classes/", headers=teacher, json={"name": "Lớp thử"}).json()
-    for member in (student, other_student, other_teacher):
-        assert client.post("/api/classes/join", headers=member, json={"code": room["code"]}).status_code == 200
-    base = f"/api/classes/{room['id']}"
-    path = base + "/assignments"
-    questions = [
-        {"id": "1", "prompt": "Chọn", "max_points": 2, "options": {"A": "Đáp án A", "B": "Đáp án B"},
-         "correct_options": ["A"], "solution": "Chọn A."},
-        {"id": "2", "prompt": "Giải $2x=4$.", "max_points": 8, "rubric": [{"label": "Tính x", "max_points": 8}],
-         "solution": "Chia hai vế cho 2."},
-    ]
-    payload = {"title": "Đề kết hợp", "questions": questions}
-    assert client.post(path, json=payload, headers=student).status_code == 403
-    assert client.post(path, json=payload, headers=other_teacher).status_code == 404
-    assert client.get(path, headers=outsider).status_code == 404
-    result = client.post(path, json=payload, headers=teacher)
-    assert result.status_code == 201, result.text
-    assignment_id = result.json()["id"]
-    assert result.json()["questions"][0]["correct_options"] == ["A"]
-    assignment_path = path + "/" + assignment_id
-    detail = client.get(assignment_path, headers=student).json()
-    assert all("correct_options" not in question and "rubric" not in question and "solution" not in question
-               for question in detail["questions"])
-    submission_path = assignment_path + "/submissions"
-    monkeypatch.setattr(exam_grading, "exam_json", model_response())
-    files = uploads()[1:2]
-    assert client.post(submission_path, files=files, headers=outsider).status_code == 404
-    assert client.post(submission_path, files=files, headers=teacher).status_code == 403
-    result = client.post(submission_path, files=files, headers=student)
-    assert result.status_code == 201, result.text
-    submitted = result.json()
-    submission_id = submitted["id"]
-    assert Decimal(submitted["ai_total"]) == Decimal("8.25")
-    assert submitted["official"] is None
-    assert not submitted["analysis"]["grades"] and not submitted["analysis"]["pages"]
-    assert client.get(path, headers=student).json()[0]["submission_id"] == submission_id
-    assert client.get(path, headers=teacher).json()[0]["submission_count"] == 1
-    assert client.get("/api/exams/history", headers=student).json() == []
-    assert client.post(submission_path, files=files, headers=student).status_code == 409
-    assert client.get(submission_path, headers=student).status_code == 403
-    assert client.get(submission_path, headers=other_teacher).status_code == 404
-    assert client.get(submission_path, headers=teacher).json()[0]["student_name"] == "Học sinh"
-    detail_path = "/api/exams/submissions/" + submission_id
-    assert client.get(detail_path, headers=other_student).status_code == 403
-    assert client.get(detail_path, headers=other_teacher).status_code == 404
-    teacher_view = client.get(detail_path, headers=teacher).json()
-    assert teacher_view["analysis"]["grades"][0]["correct_options"] == ["A"]
-    assert teacher_view["analysis"]["pages"][0]["readable"]
-    original = detail_path + "/files/" + submitted["files"][0]["id"]
-    assert client.get(original, headers=teacher).content == files[0][1][1]
-    assert client.get(original, headers=other_teacher).status_code == 404
-
-    mutation_path = submission_path + "/" + submission_id
-    assert client.post(mutation_path + "/regrade", json={"revision": 1}, headers=student).status_code == 403
-    regrade = client.post(mutation_path + "/regrade", json={"revision": 1}, headers=teacher)
-    assert regrade.status_code == 200, regrade.text
-    assert regrade.json()["revision"] == 2
-    scores = [{"id": "1", "points": 2}, {"id": "2", "points": "7.50"}]
-    finalize = {"revision": 2, "scores": scores, "comment": "Kiểm tra nghiệm sau khi giải."}
-    assert client.post(mutation_path + "/finalize", json=finalize | {"revision": 1}, headers=teacher).status_code == 409
-    assert client.post(mutation_path + "/finalize", json=finalize | {
-        "scores": [scores[0], {"id": "2", "points": 9}],
-    }, headers=teacher).status_code == 422
-    assert client.post(mutation_path + "/finalize", json=finalize, headers=teacher).status_code == 200
-    student_view = client.get(detail_path, headers=student).json()
-    assert student_view["state"] == "finalized"
-    assert Decimal(student_view["official"]["total"]) == Decimal("9.50")
-    assert Decimal(student_view["ai_total"]) == Decimal("8.25")
-    assert "nghiệm" in student_view["official"]["comment"]
-    assert client.post(mutation_path + "/regrade", json={"revision": 3}, headers=teacher).status_code == 409
-
-    with Session(engine) as db:
-        db.add(Essay(user_id=student_id, class_id=None, prompt="Riêng tư", rubric="[]", essay="Riêng tư", status="pending"))
-        db.commit()
-    assert client.get(base + "/members", headers=student).status_code == 403
-    assert client.get(base + "/members", headers=other_teacher).status_code == 404
-    assert len(client.get(base + "/members", headers=teacher).json()) == 4  # teacher, two students, other teacher
-    assert client.get(base + "/essays/pending", headers=teacher).status_code == 404  # the old pending list is gone
-
-
 def test_migration_moves_old_files_to_storage_once(exam_db, monkeypatch, isolated_storage):
     from app.migrate_exam_files import move_files
 
@@ -1117,31 +1029,3 @@ def test_migration_moves_old_files_to_storage_once(exam_db, monkeypatch, isolate
         assert asyncio.run(move_files(db, apply=True))[0] == 0
     for saved in data["files"]:
         assert client.get(f"/api/exams/submissions/{data['id']}/files/{saved['id']}", headers=auth).status_code == 200
-
-
-def test_class_list_counts_members_in_one_query_however_many_classes(exam_db):
-    from sqlalchemy import event
-
-    engine, client = exam_db
-    _, teacher = account(engine, "Giáo viên", "teacher")
-    students = [account(engine, f"Học sinh {i}")[1] for i in range(3)]
-    codes = set()
-    for name, joining in (("Lớp A", students[:1]), ("Lớp B", students), ("Lớp C", [])):
-        room = client.post("/api/classes/", headers=teacher, json={"name": name}).json()
-        codes.add(room["code"])
-        assert len(room["code"]) == 6 and room["students"] == 1  # the teacher
-        for student in joining:
-            assert client.post("/api/classes/join", headers=student, json={"code": room["code"]}).json()["students"] >= 2
-    assert len(codes) == 3
-    statements = []
-
-    def tick(*args):
-        statements.append(args[2])
-
-    event.listen(engine, "before_cursor_execute", tick)
-    try:
-        listed = client.get("/api/classes/", headers=teacher).json()
-    finally:
-        event.remove(engine, "before_cursor_execute", tick)
-    assert {room["name"]: room["students"] for room in listed} == {"Lớp A": 2, "Lớp B": 4, "Lớp C": 1}
-    assert sum("count(" in sql.lower() for sql in statements) == 1

@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircle2, ScanText } from "lucide-react";
+import { ScanText } from "lucide-react";
 import { MarkdownContent } from "@/features/tutor/components/markdown-content";
 import type { ExamKind, Points, Question, Submission, SubmissionSummary } from "../services/exam-api";
 import { ExamOriginals, fileRoles } from "./exam-files";
@@ -10,7 +10,7 @@ const kinds: Record<ExamKind, string> = {
   written: "Tự luận",
   mixed: "Đề kết hợp",
 };
-const sources = { teacher: "Barem giáo viên", official: "Đáp án chính thức", ai: "Đáp án do AI lập" };
+const sources = { official: "Đáp án chính thức", ai: "Đáp án do AI lập" };
 
 export function formatPoints(points: Points): string {
   return Number(points).toLocaleString("vi-VN", { maximumFractionDigits: 2 });
@@ -20,7 +20,6 @@ export function ExamStatus({ state }: { state: SubmissionSummary["state"] }) {
   if (state === "grading") return <span className="pill pill-blue">Đang chấm…</span>;
   if (state === "failed") return <span className="pill pill-red">Chưa chấm được</span>;
   if (state === "needs_review") return <span className="pill pill-amber">Cần kiểm tra</span>;
-  if (state === "finalized") return <span className="pill pill-green">Đã chốt</span>;
   return <span className="pill pill-blue">Đã chấm AI</span>;
 }
 
@@ -46,10 +45,9 @@ export function ExamQuestion({ question, showPoints = true }: { question: Questi
 }
 
 export function ExamResult({ result }: { result: Submission }) {
-  const { analysis, official } = result;
+  const { analysis } = result;
   const gradeById = new Map(analysis.grades.map((grade) => [grade.id, grade]));
   const answerById = new Map(analysis.answers.map((answer) => [answer.id, answer]));
-  const officialById = new Map(official?.scores.map((score) => [score.id, score]));
   const reviewById = new Map((analysis.review_items ?? []).map((item) => [item.id, item.reason]));
   const partial = result.ai_total === null && analysis.grades.length > 0;
   const partialWritten = partial && result.kind !== "multiple_choice";
@@ -75,12 +73,6 @@ export function ExamResult({ result }: { result: Submission }) {
         <ExamStatus state={result.state} />
       </div>
 
-      {official ? (
-        <div className="rounded-xl bg-[var(--accent-soft)] px-4 py-3">
-          <p className="flex items-center gap-1.5 text-sm font-medium"><CheckCircle2 className="size-4" /> Điểm chính thức</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums">{formatPoints(official.total)}</p>
-        </div>
-      ) : null}
       {analysis.reason ? (
         result.state === "failed"
           ? <p role="alert" className="error-box">{analysis.reason}</p>
@@ -89,13 +81,6 @@ export function ExamResult({ result }: { result: Submission }) {
       {result.state === "grading" ? (
         <p className="meta">Bạn có thể rời trang này: bài vẫn được chấm và kết quả được lưu lại.</p>
       ) : null}
-      {official?.comment ? (
-        <div>
-          <h4 className="font-semibold">Nhận xét của giáo viên</h4>
-          <p className="mt-1 whitespace-pre-wrap text-sm">{official.comment}</p>
-        </div>
-      ) : null}
-
       <ExamOriginals submissionId={result.id} files={result.files} />
       {analysis.pages.length ? (
         <details className="rounded-xl border p-3">
@@ -120,7 +105,6 @@ export function ExamResult({ result }: { result: Submission }) {
       {analysis.questions.map((question) => {
         const grade = gradeById.get(question.id);
         const answer = answerById.get(question.id);
-        const score = officialById.get(question.id);
         const review = reviewById.get(question.id);
         return (
           <article key={question.id} className="graded space-y-3">
@@ -130,7 +114,6 @@ export function ExamResult({ result }: { result: Submission }) {
                 {grade ? <span className={`pill ${Number(grade.points) >= Number(grade.max_points) ? "pill-green" : Number(grade.points) > 0 ? "pill-amber" : "pill-red"}`}>{partial && Object.keys(question.options).length > 0
                   ? (Number(grade.points) === Number(grade.max_points) ? "Đúng" : "Sai")
                   : `AI ${formatPoints(grade.points)} / ${formatPoints(grade.max_points)}`}</span> : null}
-                {score ? <span className="pill pill-blue">Chính thức {formatPoints(score.points)} / {formatPoints(question.max_points)}</span> : null}
                 {review ? <span className="pill pill-amber">Cần kiểm tra</span> : null}
               </div>
             </div>

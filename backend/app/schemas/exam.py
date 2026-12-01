@@ -52,45 +52,6 @@ class GradingKey(BaseModel):
             raise ValueError(f"Tổng barem câu {question.id} phải bằng điểm tối đa.")
 
 
-class TeacherQuestion(Question):
-    correct_options: list[str] = Field(default_factory=list, max_length=12)
-    rubric: list[Criterion] = Field(default_factory=list, max_length=12)
-    solution: Text
-
-    def grading_key(self) -> GradingKey:
-        return GradingKey.model_validate(self.model_dump())
-
-    @model_validator(mode="after")
-    def check_key(self):
-        self.grading_key().validate_for(self)
-        return self
-
-
-class AssignmentIn(BaseModel):
-    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
-    questions: list[TeacherQuestion] = Field(min_length=1, max_length=50)
-
-    @model_validator(mode="after")
-    def unique_questions(self):
-        if len({question.id for question in self.questions}) != len(self.questions):
-            raise ValueError("Mỗi câu hỏi cần một mã riêng.")
-        return self
-
-
-class AssignmentSummary(BaseModel):
-    id: UUID
-    title: str
-    question_count: int
-    max_total: Decimal
-    created_at: datetime
-    submission_id: UUID | None = None
-    submission_count: int | None = None
-
-
-class AssignmentOut(AssignmentSummary):
-    questions: list[Question | TeacherQuestion]
-
-
 class RecognizedAnswer(BaseModel):
     id: QuestionId
     status: Literal["answered", "blank", "unreadable"]
@@ -169,38 +130,17 @@ class FileOut(BaseModel):
     media_type: str
 
 
-class OfficialQuestionScore(BaseModel):
-    id: QuestionId
-    points: Points
-
-
-class FinalizeIn(BaseModel):
-    revision: int = Field(ge=1)
-    scores: list[OfficialQuestionScore] = Field(min_length=1, max_length=50)
-    comment: str = Field(default="", max_length=8000)
-
-
-class OfficialOut(BaseModel):
-    total: Decimal
-    scores: list[OfficialQuestionScore]
-    comment: str
-    finalized_at: datetime
-
-
 class SubmissionSummary(BaseModel):
     id: UUID
     title: str
-    state: Literal["grading", "graded", "needs_review", "failed", "finalized"]
+    state: Literal["grading", "graded", "needs_review", "failed"]
     kind: Literal["multiple_choice", "written", "mixed"] | None
     ai_total: Decimal | None
     max_total: Decimal | None
-    official_total: Decimal | None
     created_at: datetime
-    student_name: str | None = None
 
 
 class SubmissionOut(SubmissionSummary):
     revision: int
     analysis: AnalysisOut
-    official: OfficialOut | None
     files: list[FileOut]

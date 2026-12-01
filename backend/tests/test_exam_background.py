@@ -65,7 +65,7 @@ def test_upload_answers_at_once_and_the_result_arrives_later(exam_db, monkeypatc
     assert client.get("/api/exams/history", headers=auth).json()[0]["state"] == "graded"
 
 
-def test_regrading_or_finalizing_waits_for_a_running_grade(exam_db, monkeypatch):
+def test_regrading_waits_for_a_running_grade(exam_db, monkeypatch):
     engine, client = exam_db
     install_exam_schema(engine)
     _, auth = account(engine, "Học sinh")

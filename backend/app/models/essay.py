@@ -12,14 +12,14 @@ class Essay(Base):
     Text columns to match the project's JSON-in-Text convention.
     - `rubric`:   [{criterion, max}, ...]
     - `feedback`: {scores: [{criterion, score, max, quote, feedback}], overall}
-    `status` is "pending" (awaiting teacher batch grading) or "graded".
+    `status` is always "graded". (The databases made before 01/12/2026 still
+    have an unused `class_id` column: classes were removed.)
     """
     __tablename__ = "essays"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     subject_id = Column(UUID(as_uuid=True), ForeignKey("subjects.id", ondelete="SET NULL"), nullable=True, index=True)
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
-    class_id = Column(UUID(as_uuid=True), ForeignKey("class_rooms.id", ondelete="SET NULL"), nullable=True)
     prompt = Column(Text, nullable=False)
     rubric = Column(Text, nullable=False)  # JSON array
     essay = Column(Text, nullable=False)
@@ -32,4 +32,3 @@ class Essay(Base):
     # Relationships
     subject = relationship("Subject")
     user = relationship("User")
-    class_room = relationship("ClassRoom")

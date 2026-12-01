@@ -16,7 +16,6 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [role, setRole] = useState<"student" | "teacher">("student");
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -41,7 +40,6 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
           full_name: name.trim(),
           password,
           confirm_password: confirm,
-          role,
         });
         setPassword(""); setConfirm(""); setCompleted(true);
       } else {
@@ -102,27 +100,6 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
                 <form onSubmit={(event) => void submit(event)} className="mt-5 space-y-4">
                   {registering && (
                     <>
-                      <div>
-                        <p className="lbl mb-1.5">Bạn là</p>
-                        <div className="role-pick" role="group" aria-label="Chọn vai trò">
-                          <button
-                            type="button"
-                            onClick={() => setRole("student")}
-                            aria-pressed={role === "student"}
-                          >
-                            <b>Học sinh</b>
-                            <span>Tự học, ôn thi</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setRole("teacher")}
-                            aria-pressed={role === "teacher"}
-                          >
-                            <b>Giáo viên</b>
-                            <span>Tạo lớp, chấm bài</span>
-                          </button>
-                        </div>
-                      </div>
                       <label className="lbl">
                         Họ và tên
                         <Input autoComplete="name" required minLength={2} maxLength={80} value={name} onChange={(event) => setName(event.target.value)} disabled={busy} className="input" placeholder="Tên của bạn" />

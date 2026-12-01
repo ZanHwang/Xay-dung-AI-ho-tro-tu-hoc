@@ -329,12 +329,10 @@ textarea.input { min-height: 96px; resize: vertical; }
 .criteria > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
 .criteria > div:last-child { border-bottom: 0; }
 .criteria dd { margin: 0; font-weight: 800; white-space: nowrap; }
-.class-sample { align-items: stretch; }
 /* lộ trình mẫu: bốn mốc luôn nằm trọn trong khung */
 .feature .road { grid-auto-columns: minmax(0, 1fr); padding-left: 6px; padding-right: 6px; }
 .feature .stop { padding: 0 3px; }
 .feature .stop b { font-size: 14px; }
-.class-sample .code-card { align-self: center; }
 .landing-cta { display: flex; flex-direction: column; align-items: center; gap: 18px; max-width: 1120px; margin: 24px auto 0; padding: 36px 20px 8px; text-align: center; }
 .landing-cta h2 { font-size: 30px; }
 .landing .desk { margin: 0; }
@@ -355,14 +353,6 @@ textarea.input { min-height: 96px; resize: vertical; }
 .auth-cover li svg { flex: none; color: var(--deep); }
 .auth-card { padding: 26px 28px; }
 .auth-card h2 { font-size: 28px; }
-.role-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.role-pick button {
-  min-height: 44px; padding: 10px 14px; border: 1px solid var(--border-strong); border-radius: 10px;
-  background: var(--surface); text-align: left; font-family: inherit; color: inherit; cursor: pointer;
-}
-.role-pick button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
-.role-pick b { display: block; font-size: 16px; }
-.role-pick span { font-size: 14px; color: var(--ink-2); }
 .pw { position: relative; display: block; margin-top: 6px; }
 .pw > .input { padding-right: 52px; }
 .pw button { position: absolute; top: 2px; right: 2px; display: grid; place-items: center; width: 40px; height: 40px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); cursor: pointer; }
@@ -835,32 +825,8 @@ textarea.input { min-height: 96px; resize: vertical; }
   .answer-note { width: 100%; padding-left: 40px; }
 }
 
-/* ---------- lớp học ---------- */
-.class-page { max-width: 1280px; }
-.class-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: start; }
-@media (min-width: 1100px) { .class-layout { grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); } }
-.class-list, .work-list { display: flex; flex-direction: column; gap: 10px; padding: 2px; list-style: none; }
-.class-list > li { flex: none; }
-.class-row, .work-row {
-  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 66px; padding: 10px 12px;
-  border: 1px solid var(--border); border-radius: 10px; background: var(--surface);
-  text-align: left; font: inherit; color: inherit; cursor: pointer;
-}
-.class-row .grow, .work-row .grow { display: block; flex: 1; min-width: 0; }
-.class-row .name, .work-row .name { display: block; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; }
-.class-row .sub2, .work-row .meta { display: block; }
-.class-row:hover { border-color: var(--spine); }
-.class-row[aria-current="true"] { border-color: var(--spine); background: var(--cover); }
-.class-row[aria-current="true"] .sub2 { color: var(--ink); }
-.class-code {
-  flex: none; padding: 2px 10px; border: 1.5px dashed var(--spine); border-radius: 6px; background: #fff;
-  color: var(--deep); font-family: var(--font-hand); font-size: 19px; letter-spacing: .08em;
-}
-.work-row:hover { border-color: var(--accent); }
-.work-row[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
-.join-row { display: flex; flex-wrap: wrap; gap: 8px; }
-.join-row .input { flex: 1 1 150px; min-width: 0; }
-/* đầu trang của một lớp: bìa vở có nhãn tên và mã lớp */
+.work-list { display: flex; flex-direction: column; gap: 10px; padding: 2px; list-style: none; }
+/* bìa vở có nhãn tên (trang Hồ sơ) */
 .class-cover {
   position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px;
   padding: 18px 20px 18px 34px; border-radius: 4px 14px 14px 4px; background: var(--cover);
@@ -869,22 +835,10 @@ textarea.input { min-height: 96px; resize: vertical; }
 .class-cover .nhan-vo { flex: 1 1 240px; min-width: 0; max-width: 520px; }
 .class-cover .nhan-vo h2 { font-size: 28px; }
 .class-cover .nhan-vo p { font-size: 16px; color: var(--ink-2); }
-.code-card { display: flex; flex-direction: column; align-items: center; padding: 8px 18px; border: 2px dashed var(--spine); border-radius: 10px; background: #fff; }
-.code-card span { font-size: 14px; color: var(--ink-2); }
-.code-card b { color: var(--deep); font-family: var(--font-hand); font-weight: 400; font-size: 30px; line-height: 1.2; letter-spacing: .1em; }
-.exam-paper { min-width: 0; padding: 14px 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
-.exam-paper > summary { min-height: 32px; font-weight: 800; cursor: pointer; }
-.answer-key { min-width: 0; padding: 10px 14px; border-radius: 8px; background: #FFF6C9; overflow-wrap: anywhere; }
-.answer-key li > div { display: inline-block; margin-right: 10px; vertical-align: baseline; }
-.editor { min-width: 0; padding: 16px 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
 .lbl { display: block; font-size: 15px; font-weight: 700; }
 .lbl > .input { display: block; margin-top: 6px; font-weight: 400; }
-.score-field { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
-.score-field .input { width: 100px; color: var(--red); font-family: var(--font-hand); font-size: 22px; text-align: center; }
 @media (max-width: 480px) {
   .class-cover { padding-left: 26px; padding-right: 12px; }
-  .exam-paper, .editor { padding-left: 12px; padding-right: 12px; }
-  .work-row { flex-wrap: wrap; }
 }
 
 /* quiz */

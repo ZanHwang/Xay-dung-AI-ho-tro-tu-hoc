@@ -13,7 +13,7 @@ from app.config import settings
 from app.ai.vision import exam_json
 from app.schemas.exam import (
     AnalysisOut, Criterion, CriterionScore, GradingKey, ObservedChoice, PageReading, Points, PositivePoints, Question,
-    QuestionDraft, QuestionGrade, QuestionId, QuestionReview, RecognizedAnswer, TeacherQuestion, Text,
+    QuestionDraft, QuestionGrade, QuestionId, QuestionReview, RecognizedAnswer, Text,
 )
 from app.services.exam_uploads import ExamPage, HANDWRITING_DISABLED_MESSAGE
 from app.services.written_exam import HEADER, NUMBER, QUESTION_LABEL, QUESTION_NUMBER, question_id, parse_numbered_written_exam
@@ -1170,33 +1170,25 @@ Dữ liệu:
 
 
 async def analyze_submission(
-    pages: list[ExamPage], assignment: list[TeacherQuestion] | None = None,
-    *, page_readings: list[PageReading] | None = None,
+    pages: list[ExamPage], *, page_readings: list[PageReading] | None = None,
 ) -> AnalysisOut:
     analysis = AnalysisOut()
     limiter = asyncio.Semaphore(4)
-    if assignment:
-        analysis.questions = [Question.model_validate(item.model_dump()) for item in assignment]
-        analysis.max_total = sum(q.max_points for q in analysis.questions)
     try:
         analysis.pages = page_readings if page_readings is not None else await read_pages(pages, limiter)
-        if not transcripts(analysis, "answer") or (assignment is None and not transcripts(analysis, "exam")):
+        if not transcripts(analysis, "answer") or not transcripts(analysis, "exam"):
             raise ReviewRequired("Cần đủ đề thi và bài làm để chấm.")
         unreadable = next((page for page in analysis.pages if not page.readable), None)
         if unreadable:
             raise ReviewRequired(
                 f"Chưa đọc được trang {unreadable.page} của {unreadable.file}. Hãy kiểm tra lại bản gốc hoặc thử lại. " + unreadable.reading_note
             )
-        if assignment is None:
-            analysis.questions = await read_questions(analysis)
+        analysis.questions = await read_questions(analysis)
         kinds = {bool(q.options) for q in analysis.questions}
         analysis.kind = "mixed" if len(kinds) > 1 else ("multiple_choice" if True in kinds else "written")
         analysis.max_total = sum(q.max_points for q in analysis.questions)
         analysis.answers = await read_answers(analysis)
-        keys = (
-            {q.id: (q.grading_key(), "teacher") for q in assignment}
-            if assignment else await build_keys(analysis)
-        )
+        keys = await build_keys(analysis)
         answers = by_id(analysis.answers)
         targets = [q for q in analysis.questions if q.id in answers]
         marks = await asyncio.gather(*(
@@ -1230,11 +1222,10 @@ async def analyze_submission(
             analysis.reason = (analysis.reason + " " if analysis.reason else "") + "Kết quả chỉ áp dụng cho phần nội dung đã đọc đầy đủ. " + " ".join(notes)
     except ReviewRequired as exc:
         analysis.reason = str(exc)
-        if assignment is None:
-            try:
-                await grade_readable_choices(analysis)
-            except ReviewRequired:
-                pass
+        try:
+            await grade_readable_choices(analysis)
+        except ReviewRequired:
+            pass
     except ValueError:
         analysis.reason = "Dữ liệu nhận diện, đáp án hoặc barem chưa hợp lệ để tính điểm."
     return analysis

@@ -8,7 +8,6 @@ export interface ApiUser {
   id: string;
   email: string;
   full_name: string;
-  role: string; // student | teacher
   is_active: boolean;
   created_at: string;
 }
@@ -23,7 +22,6 @@ export interface RegisterRequest {
   full_name: string;
   password: string;
   confirm_password: string;
-  role?: "student" | "teacher";
 }
 
 export interface AuthToken {
@@ -39,9 +37,6 @@ export interface UserProfile {
   id: string;
   name: string;
   email: string;
-  // Optional so existing profile literals (settings) keep compiling;
-  // the backend always returns it on /auth/me.
-  role?: "student" | "teacher";
   major?: string;
   goal?: string;
 }
@@ -55,7 +50,6 @@ function mapApiUserToProfile(user: ApiUser): UserProfile {
     id: user.id,
     name: user.full_name,
     email: user.email,
-    role: (user.role as "student" | "teacher") || "student",
   };
 }
 
@@ -103,7 +97,6 @@ export const authApi = {
       full_name: input.full_name,
       password: input.password,
       confirm_password: input.confirm_password,
-      role: input.role ?? "student",
     });
 
     return mapApiUserToProfile(user);

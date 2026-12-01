@@ -6,7 +6,7 @@ import type { CreateSubjectInput, Subject } from "@/features/subjects/types";
 import type { NavKey } from "@/features/workspace/types";
 import { uploadDocument } from "@/features/subjects/services/document-api";
 
-const validPages: NavKey[] = ["dashboard", "tutor", "subjects", "grades", "settings", "essay", "classes"];
+const validPages: NavKey[] = ["dashboard", "tutor", "subjects", "grades", "settings", "essay"];
 
 // The open tab lives in the URL hash (/workspace#tutor). The hash is purely
 // client-side - the server only ever renders /workspace - so it dodges the
@@ -198,7 +198,7 @@ export function useLearningWorkspace(onTutorEnter: () => void) {
           name: "navigate_learning_workspace",
           title: "Đi đến khu vực học tập",
           description:
-            "Mở Dashboard, AI Tutor, Môn học, Tự luận, Lớp học hoặc Cài đặt trong giao diện JARVIS.",
+            "Mở Dashboard, AI Tutor, Môn học, Tự luận hoặc Cài đặt trong giao diện JARVIS.",
           inputSchema: {
             type: "object",
             properties: { page: { type: "string", enum: validPages } },

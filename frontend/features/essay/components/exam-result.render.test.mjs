@@ -15,7 +15,7 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 const loaded = { exports: {} };
 function localRequire(name) {
-  if (name === "lucide-react") return { CheckCircle2: () => null, ScanText: () => null };
+  if (name === "lucide-react") return { ScanText: () => null };
   if (name.includes("markdown-content")) return { MarkdownContent: ({ children }) => React.createElement("div", null, children) };
   if (name === "./exam-files") return { ExamOriginals: () => null, fileRoles: {} };
   return require(name);
@@ -26,7 +26,7 @@ const { ExamResult } = loaded.exports;
 function result(kind = "written", points = "3") {
   const options = kind === "multiple_choice" ? { A: "Đúng", B: "Sai" } : {};
   return {
-    id: "local", state: "needs_review", kind, ai_total: null, max_total: "10", files: [], official: null,
+    id: "local", state: "needs_review", kind, ai_total: null, max_total: "10", files: [],
     analysis: {
       questions: [{ id: "1", prompt: "Câu hỏi", max_points: "5", options }, { id: "2", prompt: "Câu tiếp", max_points: "5", options }],
       grades: [{ id: "1", points, max_points: "5", feedback: "Nhận xét", correction: "Lời giải", source: "ai", criteria: [], correct_options: [] }],

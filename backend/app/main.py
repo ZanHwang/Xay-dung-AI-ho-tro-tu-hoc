@@ -9,7 +9,7 @@ from app.database import engine, Base
 # Import routers here
 from app.routers import (
     auth, subjects, conversations, documents, quizzes, progress, reading,
-    path, essays, classes, exams,
+    path, essays, exams,
 )
 
 # Create database tables. Tolerant: a transient DB outage (e.g. flaky
@@ -133,7 +133,6 @@ app.include_router(quizzes.router, prefix="/api/quizzes", tags=["Quizzes"])
 app.include_router(progress.router, prefix="/api/progress", tags=["Progress"])
 app.include_router(reading.router, prefix="/api/reading", tags=["Reading"])
 app.include_router(essays.router, prefix="/api/essays", tags=["Essays"])
-app.include_router(classes.router, prefix="/api/classes", tags=["Classes"])
 app.include_router(exams.router, prefix="/api", tags=["Exam Grading"])
 
 

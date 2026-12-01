@@ -3,11 +3,6 @@
 import { initials } from "@/components/layout/app-sidebar";
 import type { UserProfile } from "@/features/auth/services/auth-api";
 
-const ROLE_LABEL: Record<string, string> = {
-  student: "Học sinh",
-  teacher: "Giáo viên",
-};
-
 export function SettingsPage({ profile }: { profile: UserProfile }) {
   return (
     <div className="page profile-page">
@@ -28,12 +23,6 @@ export function SettingsPage({ profile }: { profile: UserProfile }) {
           <dt>Email</dt>
           <dd>{profile.email}</dd>
         </div>
-        {profile.role ? (
-          <div>
-            <dt>Vai trò</dt>
-            <dd>{ROLE_LABEL[profile.role] ?? profile.role}</dd>
-          </div>
-        ) : null}
       </dl>
     </div>
   );

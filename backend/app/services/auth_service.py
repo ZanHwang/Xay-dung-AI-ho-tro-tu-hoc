@@ -32,13 +32,12 @@ class AuthService:
                 detail="Mật khẩu nhập lại chưa khớp."
             )
 
-        # Create user (role defaults to "student"; "teacher" unlocks
-        # class creation + exam assignments).
+        # Every account is a learner (classes and teachers were removed).
         db_user = User(
             email=normalize_email(user_data.email),
             hashed_password=hash_password(user_data.password),
             full_name=user_data.full_name,
-            role=getattr(user_data, "role", "student") or "student",
+            role="student",
         )
         self.db.add(db_user)
         self.db.commit()

@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from app.database import get_db
 from app.models import User
 from app.models.exam import ExamSubmission
-from app.schemas.exam import AssignmentIn, AssignmentOut, AssignmentSummary, FinalizeIn, SubmissionOut, SubmissionSummary
+from app.schemas.exam import SubmissionOut, SubmissionSummary
 from app.services.exam_service import ExamService, file_content
 from app.services.exam_uploads import collect_uploads
 from app.utils.security import get_current_user
@@ -84,63 +84,3 @@ async def submission_file(
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
     })
-
-
-assignments = "/classes/{class_id}/assignments"
-
-
-@router.get(assignments, response_model=list[AssignmentSummary])
-def list_assignments(
-    class_id: UUID, user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service),
-):
-    return service.list_assignments(class_id, user)
-
-
-@router.post(assignments, response_model=AssignmentOut, status_code=201)
-def create_assignment(
-    class_id: UUID, data: AssignmentIn,
-    user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service),
-):
-    return service.create_assignment(class_id, user, data)
-
-
-@router.get(assignments + "/{assignment_id}", response_model=AssignmentOut)
-def assignment_detail(
-    class_id: UUID, assignment_id: UUID,
-    user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service),
-):
-    return service.assignment(class_id, assignment_id, user)
-
-
-@router.get(assignments + "/{assignment_id}/submissions", response_model=list[SubmissionSummary])
-def classroom_submissions(
-    class_id: UUID, assignment_id: UUID,
-    user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service),
-):
-    return service.classroom_submissions(class_id, assignment_id, user)
-
-
-@router.post(assignments + "/{assignment_id}/submissions", response_model=SubmissionOut, status_code=201)
-async def submit_classwork(
-    class_id: UUID, assignment_id: UUID, answer_files: list[UploadFile] = File(...),
-    user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service),
-):
-    assignment = await run_in_threadpool(service.assignment_for_submission, class_id, assignment_id, user)
-    uploads, pages = await collect_uploads({"answer": answer_files})
-    return await service.submit(user, uploads, pages, assignment)
-
-
-@router.post(assignments + "/{assignment_id}/submissions/{submission_id}/regrade", response_model=SubmissionOut)
-async def regrade(
-    class_id: UUID, assignment_id: UUID, submission_id: UUID, data: RegradeIn,
-    user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service),
-):
-    return await service.regrade(class_id, assignment_id, submission_id, user, data.revision)
-
-
-@router.post(assignments + "/{assignment_id}/submissions/{submission_id}/finalize", response_model=SubmissionOut)
-def finalize(
-    class_id: UUID, assignment_id: UUID, submission_id: UUID, data: FinalizeIn,
-    user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service),
-):
-    return service.finalize(class_id, assignment_id, submission_id, user, data)

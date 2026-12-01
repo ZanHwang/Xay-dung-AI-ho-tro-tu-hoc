@@ -11,7 +11,6 @@ class EssayGradeIn(BaseModel):
     rubric: Any
     essay: str = Field(..., min_length=1)
     subject_id: Optional[UUID] = None
-    class_id: Optional[UUID] = None
 
 
 class EssayScoreOut(BaseModel):
@@ -34,7 +33,6 @@ class EssayGradeOut(BaseModel):
 class EssayOut(BaseModel):
     id: UUID
     subject_id: Optional[UUID] = None
-    class_id: Optional[UUID] = None
     prompt: str
     rubric: Any
     essay: str

@@ -16,7 +16,6 @@ import { SettingsPage } from "@/features/settings/pages/settings-page";
 import { SubjectsPage } from "@/features/subjects/pages/subjects-page";
 import { TutorPage } from "@/features/tutor/pages/tutor-page";
 import { EssayPage } from "@/features/essay/pages/essay-page";
-import { ClassesPage } from "@/features/classes/pages/classes-page";
 import { GradesPage } from "@/features/grades/pages/grades-page";
 import { useConversations } from "@/features/tutor/hooks/use-conversations";
 import { useLearningWorkspace } from "@/features/workspace/hooks/use-learning-workspace";
@@ -142,7 +141,6 @@ export function LearningWorkspace({ user, onLogout }: { user: UserProfile; onLog
           ) : null}
           {workspace.activePage === "settings" ? <SettingsPage profile={user} /> : null}
           {workspace.activePage === "essay" ? <EssayPage /> : null}
-          {workspace.activePage === "classes" ? <ClassesPage profile={user} /> : null}
           {workspace.activePage === "dashboard" || workspace.activePage === "subjects" ? <DeskStrip /> : null}
         </main>
       </div>
