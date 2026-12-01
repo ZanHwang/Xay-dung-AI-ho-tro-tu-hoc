@@ -5,11 +5,7 @@ import { Plus, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { UserProfile } from "@/features/auth/services/auth-api";
 import { subjectAccent } from "@/features/subjects/types";
-import {
-  classesApi,
-  type ClassRoom,
-  type PendingEssay,
-} from "../services/classes-api";
+import { classesApi, type ClassRoom } from "../services/classes-api";
 import { ClassAssignments } from "../components/class-assignments";
 
 /** A class has no picked color: derive a stable notebook cover from its id
@@ -166,34 +162,9 @@ export function ClassesPage({ profile }: { profile: UserProfile }) {
               key={`assignments-${selected.id}`} classId={selected.id}
               asTeacher={isTeacher && selected.teacher_id === profile.id} canSubmit={profile.role === "student"}
             />
-            {isTeacher && selected.teacher_id === profile.id ? <PendingEssays key={`pending-${selected.id}`} classId={selected.id} /> : null}
           </div>
         ) : null}
       </div>
     </div>
-  );
-}
-
-function PendingEssays({ classId }: { classId: string }) {
-  const [pending, setPending] = useState<PendingEssay[]>([]);
-  useEffect(() => {
-    let current = true;
-    classesApi.pendingEssays(classId).then((data) => {
-      if (current) setPending(data.essays);
-    }).catch(() => {});
-    return () => { current = false; };
-  }, [classId]);
-  if (!pending.length) return null;
-  return (
-    <details className="exam-paper">
-      <summary>Bài tự luận cũ chờ chấm ({pending.length})</summary>
-      <ul className="work-list mt-3">
-        {pending.map((essay) => (
-          <li key={essay.id} className="answer-key">
-            <p className="title">{essay.student}</p><p className="sub2">{essay.essay}</p>
-          </li>
-        ))}
-      </ul>
-    </details>
   );
 }

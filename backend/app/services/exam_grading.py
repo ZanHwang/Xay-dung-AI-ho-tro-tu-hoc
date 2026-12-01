@@ -1140,7 +1140,9 @@ Dữ liệu:
                 for index, criterion in enumerate(key.rubric, 1):
                     score = marks[index]
                     quote = normalized_quote(score.quote)
-                    if score.points > criterion.max_points or (score.points and (not quote or quote not in answer_evidence)):
+                    # A quote must be the student's own words even for 0 points:
+                    # an invented one means the model graded something else.
+                    if score.points > criterion.max_points or (score.points and not quote) or (quote and quote not in answer_evidence):
                         data["validation_error"] = {
                             "reason": "Điểm vượt max_points hoặc quote không có nguyên văn trong bài làm",
                             "index": index, "max_points": criterion.max_points,

@@ -1,7 +1,7 @@
 """Classes (lớp học), ported from tu-hoc-rag-v2.
 
-Teacher-only writes (create class, batch-grade) are guarded on
-`user.role == "teacher"`. Students join by code.
+Teacher-only writes (create class) are guarded on `user.role == "teacher"`.
+Students join by code. Exams given to a class live in routers/exams.py.
 """
 from uuid import UUID
 from fastapi import APIRouter, Depends
@@ -9,9 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.schemas.class_room import ClassCreate, ClassJoin, ClassOut, ClassMemberOut
-from app.schemas.essay import BatchGradeIn, BatchGradeOut, PendingEssayOut, PendingListOut
 from app.services.classes_service import ClassService
-from app.services.essay_service import EssayService
 from app.utils.security import get_current_user
 from app.models import User
 
@@ -20,10 +18,6 @@ router = APIRouter()
 
 def get_class_service(db: Session = Depends(get_db)) -> ClassService:
     return ClassService(db)
-
-
-def get_essay_service(db: Session = Depends(get_db)) -> EssayService:
-    return EssayService(db)
 
 
 @router.get("/", response_model=list[ClassOut])
@@ -61,31 +55,6 @@ def class_members(
     current_user: User = Depends(get_current_user),
     service: ClassService = Depends(get_class_service),
 ):
-    service.require_owner(class_id, current_user)
-    return service.members(class_id, current_user.id)
+    room = service.require_owner(class_id, current_user)
+    return service.members(room.id)
 
-
-@router.get("/{class_id}/essays/pending", response_model=PendingListOut)
-def pending_essays(
-    class_id: UUID,
-    current_user: User = Depends(get_current_user),
-    service: EssayService = Depends(get_essay_service),
-    classes: ClassService = Depends(get_class_service),
-):
-    """Pending (ungraded) essays in a class, tagged with the student's name."""
-    classes.require_owner(class_id, current_user)
-    rows = service.pending_for_class(class_id, current_user.id)
-    return PendingListOut(total=len(rows), essays=[PendingEssayOut(**r) for r in rows])
-
-
-@router.post("/{class_id}/essays/grade-batch", response_model=BatchGradeOut)
-async def grade_batch(
-    class_id: UUID,
-    data: BatchGradeIn,
-    current_user: User = Depends(get_current_user),
-    service: EssayService = Depends(get_essay_service),
-    classes: ClassService = Depends(get_class_service),
-):
-    """Teacher: grade every pending essay in a class with one prompt + barem."""
-    classes.require_owner(class_id, current_user)
-    return await service.grade_batch(current_user.id, class_id, data.prompt, data.rubric)

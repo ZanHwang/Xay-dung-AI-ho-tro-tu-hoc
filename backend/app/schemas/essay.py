@@ -48,29 +48,3 @@ class EssayOut(BaseModel):
 class EssayListOut(BaseModel):
     total: int
     essays: List[EssayOut]
-
-
-class BatchGradeIn(BaseModel):
-    """Teacher: grade every PENDING essay in a class with one barem + prompt."""
-    prompt: str
-    rubric: Any
-
-
-class BatchGradeOut(BaseModel):
-    graded: int
-    total: int
-    average: float
-
-
-class PendingEssayOut(BaseModel):
-    id: UUID
-    student: str
-    prompt: str
-    essay: str
-    status: str
-    created_at: datetime
-
-
-class PendingListOut(BaseModel):
-    total: int
-    essays: List[PendingEssayOut]

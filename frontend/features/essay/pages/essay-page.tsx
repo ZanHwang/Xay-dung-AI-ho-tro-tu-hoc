@@ -5,7 +5,7 @@ import { PenLine, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PersonalExams } from "../components/personal-exams";
-import { essayApi, type EssayGrade } from "../services/essay-api";
+import { ESSAY_LIMITS, essayApi, type EssayGrade } from "../services/essay-api";
 
 // Pre-filled with v2's sample so the form is usable out of the box; the
 // rubric accepts either a JSON array or the one-"Ý - Nđ"-per-line string.
@@ -46,6 +46,16 @@ export function EssayPage() {
   );
 }
 
+/** "1.234 / 5.000 ký tự" under a field, red once over the limit. */
+function Count({ value, limit }: { value: string; limit: number }) {
+  const length = value.trim().length;
+  return (
+    <span className="meta" style={length > limit ? { color: "var(--error)" } : undefined}>
+      {length.toLocaleString("vi-VN")} / {limit.toLocaleString("vi-VN")} ký tự
+    </span>
+  );
+}
+
 /** Color of a score tag: full marks, part of them, or none. */
 function scoreTone(score: number, max: number) {
   if (score >= max) return "pill-green";
@@ -59,6 +69,11 @@ function TypedEssay() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<EssayGrade | null>(null);
+
+  const tooLong =
+    prompt.trim().length > ESSAY_LIMITS.prompt ||
+    rubric.trim().length > ESSAY_LIMITS.rubric ||
+    essay.trim().length > ESSAY_LIMITS.essay;
 
   async function grade() {
     setBusy(true);
@@ -86,18 +101,24 @@ function TypedEssay() {
         <label className="field">
           Đề bài
           <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={2} className="input" />
+          <Count value={prompt} limit={ESSAY_LIMITS.prompt} />
         </label>
         <label className="field">
           Barem, mỗi dòng một tiêu chí
           <textarea value={rubric} onChange={(e) => setRubric(e.target.value)} rows={5} className="input" />
-          <span className="meta">Định dạng: tên tiêu chí - số điểm.</span>
+          <span className="meta">Định dạng: tên tiêu chí - số điểm. Tối đa 12 tiêu chí, tổng không quá 100 điểm.</span>
+          <Count value={rubric} limit={ESSAY_LIMITS.rubric} />
         </label>
         <label className="field">
           Bài làm
           <textarea value={essay} onChange={(e) => setEssay(e.target.value)} rows={6} className="input" />
+          <Count value={essay} limit={ESSAY_LIMITS.essay} />
         </label>
+        {tooLong ? (
+          <p role="alert" className="err">Nội dung vượt giới hạn ký tự — hãy rút gọn trước khi chấm.</p>
+        ) : null}
         <div className="flex flex-wrap gap-3">
-          <Button onClick={() => void grade()} disabled={busy || !essay.trim()}>
+          <Button onClick={() => void grade()} disabled={busy || !essay.trim() || tooLong}>
             {busy ? "Đang chấm…" : <><Sparkles /> Chấm bài này</>}
           </Button>
           <Button variant="outline" onClick={fillSample}>Điền bài mẫu</Button>

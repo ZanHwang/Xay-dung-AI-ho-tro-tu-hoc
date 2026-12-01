@@ -155,7 +155,7 @@ def test_stream_with_no_text_is_unavailable(server):
 
 
 def test_helpers_keep_their_old_fallbacks_when_ai_fails(server):
-    """Quiz / topic / grading helpers (regions 3-4) still get their "unusable
+    """Quiz / topic helpers (region 3) still get their "unusable
     answer" result instead of an exception."""
     server["replies"] = [(500, {})]
     manager = LLMManager()
@@ -163,7 +163,6 @@ def test_helpers_keep_their_old_fallbacks_when_ai_fails(server):
     assert asyncio.run(manager.generate_quiz("Chủ đề", 3, "medium")) == []
     verdicts = asyncio.run(manager.verify_quiz_questions("Môn", None, [{"question_text": "?", "options": ["a", "b"]}]))
     assert verdicts == [{"ok": False, "reason": "Chưa kiểm được"}]  # fail-closed
-    assert asyncio.run(manager.grade_essay("Đề", "{}", "Bài")) is None
 
 
 def test_topic_detection_reports_ai_failure_instead_of_guessing(server):
