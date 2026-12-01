@@ -88,6 +88,20 @@ export const authApi = {
     return user;
   },
 
+  /** Ask for a "set a new password" link by email. The answer is the same
+   * whether or not the email has an account. */
+  async forgotPassword(email: string): Promise<string> {
+    const answer = await httpClient.post<{ message: string }>("/auth/forgot-password", { email });
+    return answer.message;
+  },
+
+  /** Set a new password with the secret from the emailed link. Every
+   * earlier session ends; the user signs in again. */
+  async resetPassword(token: string, newPassword: string): Promise<string> {
+    const answer = await httpClient.post<{ message: string }>("/auth/reset-password", { token, new_password: newPassword });
+    return answer.message;
+  },
+
   /**
    * Register a new user account. Does not sign in: the user logs in afterwards.
    */

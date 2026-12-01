@@ -29,6 +29,14 @@ class Settings(BaseSettings):
     # domain here in production.
     cors_origins: str = "http://localhost:3000,http://localhost:5173,http://127.0.0.1:5173,http://127.0.0.1:3000"
 
+    # Email (forgot password) through Brevo's HTTPS API - Render's free plan
+    # blocks SMTP. MAIL_FROM_EMAIL must be a sender verified in Brevo.
+    brevo_api_key: str = ""
+    mail_from_email: str = ""
+    mail_from_name: str = "TuHoc"
+    # Where links in emails point (the deployed frontend).
+    frontend_url: str = "https://tuhoc.hoang-tuhoc.workers.dev"
+
     # LLM
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"

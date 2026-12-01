@@ -11,6 +11,7 @@ from app.models.essay import Essay
 from app.models.topic_lesson import TopicLesson
 from app.models.chat_attachment import ChatAttachment
 from app.models.study import DocumentStudy
+from app.models.password_reset import PasswordResetToken
 
 __all__ = [
     "User",
@@ -32,4 +33,5 @@ __all__ = [
     "TopicLesson",
     "ChatAttachment",
     "DocumentStudy",
+    "PasswordResetToken",
 ]

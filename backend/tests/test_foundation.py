@@ -235,8 +235,10 @@ def test_new_hashes_keep_the_same_format():
     assert not verify_password("x", "not-a-hash")
 
 
-def test_forgot_password_is_gone(client):
-    assert client.post("/api/auth/forgot-password?email=a@example.com").status_code == 404
+def test_the_old_empty_forgot_password_call_is_not_accepted(client):
+    # The empty route took ?email= and did nothing (removed in region 5). The
+    # real one (test_password_reset.py) takes a JSON body.
+    assert client.post("/api/auth/forgot-password?email=a@example.com").status_code in (422, 503)
 
 
 # ---------------------------------------------------------------------------

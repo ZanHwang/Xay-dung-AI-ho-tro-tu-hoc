@@ -50,6 +50,21 @@ class Token(BaseModel):
     token_type: str = "bearer"
 
 
+class ForgotPassword(BaseModel):
+    email: EmailStr
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _normalize_email(cls, value):
+        return normalize_email(value) if isinstance(value, str) else value
+
+
+class PasswordReset(BaseModel):
+    token: str = Field(..., min_length=20, max_length=200)
+    # Same rule as signing up on the page (8+ characters).
+    new_password: str = Field(..., min_length=8, max_length=100)
+
+
 class PasswordChange(BaseModel):
     old_password: str
     new_password: str = Field(..., min_length=6, max_length=100)

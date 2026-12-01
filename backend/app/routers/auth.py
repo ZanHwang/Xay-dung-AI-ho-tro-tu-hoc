@@ -4,11 +4,15 @@ from typing import Tuple
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from app.database import get_db
 from app.schemas.user import (
-    UserCreate, UserResponse, UserUpdate, Token, PasswordChange, normalize_email,
+    ForgotPassword, PasswordChange, PasswordReset, UserCreate, UserResponse, UserUpdate, Token, normalize_email,
 )
 from app.services.auth_service import AuthService
+from app.services.mailer import mail_ready
+from app.services.password_reset_service import create_reset_token, reset_password, send_reset_email
+from app.utils.background import spawn
 from app.utils.rate_limit import auth_limiter, client_ip
 from app.utils.security import SESSION_MAX_AGE, get_current_session, get_current_user, timestamp
 from app.models import User
@@ -46,6 +50,33 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db
         raise
     auth_limiter.login_succeeded(email)
     return auth_service.create_token(user)
+
+
+# The same answer whether or not the email has an account.
+RESET_SENT = "Nếu email này có tài khoản TuHoc, bạn sẽ nhận được thư hướng dẫn trong vài phút. Hãy xem cả mục Spam."
+
+
+@router.post("/forgot-password")
+async def forgot_password(data: ForgotPassword, request: Request, db: Session = Depends(get_db)):
+    """Email a single-use link to set a new password (password_reset_service.py).
+    The answer and its timing do not say whether the email has an account:
+    the email is sent in the background."""
+    if not mail_ready():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa bật gửi email đặt lại mật khẩu. Hãy báo quản trị viên.")
+    if auth_limiter.before_reset_request(client_ip(request), data.email):
+        found = await run_in_threadpool(create_reset_token, db, data.email)
+        if found is not None:
+            spawn(send_reset_email(*found))
+    return {"message": RESET_SENT}
+
+
+@router.post("/reset-password")
+def reset_password_route(data: PasswordReset, request: Request, db: Session = Depends(get_db)):
+    """Set a new password with a link from the email. Every earlier session
+    stops working; the user signs in again."""
+    auth_limiter.before_reset(client_ip(request))
+    reset_password(db, data.token, data.new_password)
+    return {"message": "Đã đặt mật khẩu mới. Hãy đăng nhập lại."}
 
 
 @router.post("/refresh", response_model=Token)

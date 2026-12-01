@@ -18,6 +18,9 @@ LOCK_SECONDS = 15 * 60
 LOGIN_ATTEMPTS_PER_IP = 30         # sign-in attempts per IP per window
 SIGNUPS_PER_IP = 10                # new accounts per IP per hour
 SIGNUP_WINDOW_SECONDS = 60 * 60
+RESET_MAILS_PER_EMAIL = 3          # "forgot password" emails per address per hour
+RESET_REQUESTS_PER_IP = 10         # "forgot password" requests per IP per hour
+RESET_ATTEMPTS_PER_IP = 20         # new-password attempts (links tried) per IP per window
 _MAX_KEYS = 10_000                 # beyond this, expired entries are swept
 
 
@@ -85,6 +88,9 @@ class AuthLimiter:
         self._failures = _Events(WINDOW_SECONDS)
         self._locked_until: Dict[str, float] = {}
         self._signups = _Events(SIGNUP_WINDOW_SECONDS)
+        self._reset_mails = _Events(SIGNUP_WINDOW_SECONDS)
+        self._reset_requests = _Events(SIGNUP_WINDOW_SECONDS)
+        self._reset_attempts = _Events(WINDOW_SECONDS)
 
     def before_login(self, ip: str, email: str, now: Optional[float] = None) -> None:
         """Raise 429 when this IP tried too often or this email is locked;
@@ -124,6 +130,27 @@ class AuthLimiter:
         now = time.monotonic() if now is None else now
         with self._lock:
             self._signups.add(ip, now)
+
+
+    def before_reset_request(self, ip: str, email: str, now: Optional[float] = None) -> bool:
+        """429 when this IP asked too often; False (send nothing, answer the
+        same) when this email already got its emails this hour."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            if self._reset_requests.count(ip, now) >= RESET_REQUESTS_PER_IP:
+                raise _too_many(self._reset_requests.wait(ip, now))
+            self._reset_requests.add(ip, now)
+            if self._reset_mails.count(email, now) >= RESET_MAILS_PER_EMAIL:
+                return False
+            self._reset_mails.add(email, now)
+            return True
+
+    def before_reset(self, ip: str, now: Optional[float] = None) -> None:
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            if self._reset_attempts.count(ip, now) >= RESET_ATTEMPTS_PER_IP:
+                raise _too_many(self._reset_attempts.wait(ip, now))
+            self._reset_attempts.add(ip, now)
 
 
 auth_limiter = AuthLimiter()

@@ -358,6 +358,8 @@ textarea.input { min-height: 96px; resize: vertical; }
 .pw button { position: absolute; top: 2px; right: 2px; display: grid; place-items: center; width: 40px; height: 40px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); cursor: pointer; }
 .auth-switch { margin-top: 18px; text-align: center; color: var(--ink-2); }
 .auth-switch a { display: inline-block; padding: 6px 4px; font-weight: 800; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.forgot-link { margin: -4px 0 0; text-align: right; }
+.forgot-link a { display: inline-block; padding: 6px 2px; font-weight: 700; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 .boot { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; min-height: 100svh; padding: 24px; text-align: center; }
 
 /* ---------- hồ sơ ---------- */
