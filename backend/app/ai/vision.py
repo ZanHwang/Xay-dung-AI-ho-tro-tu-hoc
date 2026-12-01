@@ -130,6 +130,7 @@ async def _call(
     structured: bool = False,
     raise_account_errors: bool = False,
     detail: Optional[str] = None,
+    model: Optional[str] = None,
 ) -> Optional[str]:
     """One vision/text call, retried on transient errors. Returns the text,
     or None on failure. With `raise_account_errors`, an exhausted quota or a
@@ -152,7 +153,7 @@ async def _call(
         )
     content.append({"type": "text", "text": prompt})
     payload = {
-        "model": settings.vision_model,
+        "model": model or settings.vision_model,
         "messages": [{"role": "user", "content": content}],
         "temperature": 0.1,
         "max_tokens": max_tokens,
@@ -202,6 +203,7 @@ async def _call(
 async def exam_json(prompt: str, image: bytes | None = None) -> str:
     response = await _call(
         prompt, image, "image/jpeg", max_tokens=12000, structured=True, raise_account_errors=True,
+        model=settings.exam_vision_model,
     )
     if response is None:
         raise AIServiceError("Dịch vụ AI chưa phản hồi hợp lệ để đọc và chấm bài. Hãy thử lại sau.")

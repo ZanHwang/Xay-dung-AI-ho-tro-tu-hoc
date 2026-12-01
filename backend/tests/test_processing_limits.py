@@ -2,6 +2,7 @@
 No real HTTP: OpenAI answers come from httpx.MockTransport, Qdrant is a fake client."""
 import asyncio
 import io
+import json
 import uuid
 
 import httpx
@@ -271,3 +272,13 @@ def test_topic_detection_runs_once_while_a_page_is_polled(monkeypatch):
 
     asyncio.run(poll_three_times())
     assert started == [document_id]
+
+
+def test_exam_grading_uses_its_own_model_and_documents_keep_theirs(monkeypatch):
+    state = openai(monkeypatch, vision, [OCR_OK])
+    monkeypatch.setattr(settings, "vision_model", "doc-model")
+    monkeypatch.setattr(settings, "exam_vision_model", "exam-model")
+    asyncio.run(vision.ocr_page(b"png"))
+    asyncio.run(vision.exam_json("Đọc bài làm", b"jpeg"))
+    models = [json.loads(request.content)["model"] for request in state["requests"]]
+    assert models == ["doc-model", "exam-model"]
