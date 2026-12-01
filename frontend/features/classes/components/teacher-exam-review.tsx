@@ -40,6 +40,9 @@ export function TeacherExamReview({
     }
   }
 
+  // Being graded in the background: wait for the AI before regrading or finalizing.
+  const grading = submission.state === "grading";
+
   function beforeFinalize(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setConfirm(true);
@@ -52,12 +55,12 @@ export function TeacherExamReview({
         <form onSubmit={beforeFinalize} className="editor space-y-4">
           <div className="block-head !mb-0">
             <h4 className="mr-auto">Điểm chính thức</h4>
-            <Button type="button" variant="outline" disabled={!!busy} onClick={() => void update("regrade")}>
+            <Button type="button" variant="outline" disabled={!!busy || grading} onClick={() => void update("regrade")}>
               <RefreshCw className={busy === "regrade" ? "animate-spin" : undefined} />
               {busy === "regrade" ? "Đang chấm lại…" : "Yêu cầu AI chấm lại"}
             </Button>
           </div>
-          <fieldset disabled={!!busy} className="space-y-4">
+          <fieldset disabled={!!busy || grading} className="space-y-4">
             <div className="grid gap-2 sm:grid-cols-2">
               {assignment.questions.map((question) => (
                 <label key={question.id} className="score-field">

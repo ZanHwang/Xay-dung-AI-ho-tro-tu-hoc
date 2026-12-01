@@ -63,3 +63,14 @@ def no_external_ai(monkeypatch):
     monkeypatch.setattr(OpenAIProvider, "generate", blocked)
     monkeypatch.setattr(OpenAIProvider, "generate_stream", blocked)
     monkeypatch.setattr(EmbeddingProvider, "embed", blocked)
+
+
+@pytest.fixture(autouse=True)
+def inline_grading(monkeypatch):
+    """Exam grading normally runs in the background; tests wait for it inside
+    the request so a submission's answer already holds its result."""
+    from app.services import exam_service
+    monkeypatch.setattr(exam_service, "INLINE_GRADING", True)
+    exam_service._running.clear()
+    from app.routers import exams
+    monkeypatch.setattr(exams, "_tables_found", False)  # each test has its own database

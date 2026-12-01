@@ -144,7 +144,9 @@ class QuestionReview(BaseModel):
 
 
 class AnalysisOut(BaseModel):
-    state: Literal["graded", "needs_review"] = "needs_review"
+    # grading: the AI is reading and grading it in the background;
+    # failed: that could not finish (AI unavailable, interrupted) - grade again.
+    state: Literal["grading", "graded", "needs_review", "failed"] = "needs_review"
     kind: Literal["multiple_choice", "written", "mixed"] | None = None
     reason: str = ""
     max_total: Decimal | None = None
@@ -154,6 +156,10 @@ class AnalysisOut(BaseModel):
     pages: list[PageReading] = Field(default_factory=list)
     grades: list[QuestionGrade] = Field(default_factory=list)
     review_items: list[QuestionReview] = Field(default_factory=list)
+    # While grading: when this run started and how many runs it took
+    # (a run cut off by a server restart is started again, a few times).
+    started_at: datetime | None = None
+    attempts: int = 0
 
 
 class FileOut(BaseModel):
@@ -184,7 +190,7 @@ class OfficialOut(BaseModel):
 class SubmissionSummary(BaseModel):
     id: UUID
     title: str
-    state: Literal["graded", "needs_review", "finalized"]
+    state: Literal["grading", "graded", "needs_review", "failed", "finalized"]
     kind: Literal["multiple_choice", "written", "mixed"] | None
     ai_total: Decimal | None
     max_total: Decimal | None

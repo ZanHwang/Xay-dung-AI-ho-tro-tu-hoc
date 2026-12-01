@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { ExamFilePicker } from "./exam-files";
 import { ExamResult, ExamStatus, formatPoints } from "./exam-result";
 import { examApi, type Submission, type SubmissionSummary } from "../services/exam-api";
+import { useGradingWatch } from "../services/use-grading-watch";
 
 export function PersonalExams() {
   const [exam, setExam] = useState<File[]>([]);
@@ -29,6 +30,12 @@ export function PersonalExams() {
     });
     return () => { current = false; };
   }, []);
+
+  // Grading runs in the background: the open result follows it until done.
+  useGradingWatch(result, (next) => {
+    setResult((current) => current?.id === next.id ? next : current);
+    setHistory((previous) => previous?.map((item) => item.id === next.id ? next : item) ?? null);
+  });
 
   async function grade(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -84,7 +91,7 @@ export function PersonalExams() {
             <ExamFilePicker label="Bài làm" tone="cover-violet" files={answer} onChange={setAnswer} disabled={!!busy} />
             <ExamFilePicker label="Đáp án hoặc barem chính thức" tone="cover-amber" files={official} onChange={setOfficial} optional disabled={!!busy} />
             <Button type="submit" disabled={!!busy || !exam.length || !answer.length} className="w-full">
-              <Sparkles aria-hidden /> {busy === "grade" ? "Đang nhận diện và chấm…" : "Nhận diện và chấm bài"}
+              <Sparkles aria-hidden /> {busy === "grade" ? "Đang tải bài lên…" : "Nhận diện và chấm bài"}
             </Button>
           </form>
           <p className="meta mt-2">PDF, PNG hoặc JPEG. Tối đa 8 MB mỗi tệp và 12 trang, ảnh mỗi lượt.</p>
@@ -119,7 +126,7 @@ export function PersonalExams() {
       <section className="panel" aria-label="Kết quả chấm">
         {result ? (
           <div className="space-y-4">
-            {result.state === "needs_review" ? (
+            {result.state === "needs_review" || result.state === "failed" ? (
               <div>
                 <Button type="button" variant="outline" disabled={!!busy} onClick={() => void regrade(result)}>
                   <RefreshCw aria-hidden className={busy === "retry" ? "animate-spin" : undefined} />

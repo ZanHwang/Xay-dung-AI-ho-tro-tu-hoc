@@ -17,6 +17,8 @@ export function formatPoints(points: Points): string {
 }
 
 export function ExamStatus({ state }: { state: SubmissionSummary["state"] }) {
+  if (state === "grading") return <span className="pill pill-blue">Đang chấm…</span>;
+  if (state === "failed") return <span className="pill pill-red">Chưa chấm được</span>;
   if (state === "needs_review") return <span className="pill pill-amber">Cần kiểm tra</span>;
   if (state === "finalized") return <span className="pill pill-green">Đã chốt</span>;
   return <span className="pill pill-blue">Đã chấm AI</span>;
@@ -79,7 +81,14 @@ export function ExamResult({ result }: { result: Submission }) {
           <p className="mt-1 text-2xl font-semibold tabular-nums">{formatPoints(official.total)}</p>
         </div>
       ) : null}
-      {analysis.reason ? <p role="status" className="banner banner-info">{analysis.reason}</p> : null}
+      {analysis.reason ? (
+        result.state === "failed"
+          ? <p role="alert" className="error-box">{analysis.reason}</p>
+          : <p role="status" className="banner banner-info">{analysis.reason}</p>
+      ) : null}
+      {result.state === "grading" ? (
+        <p className="meta">Bạn có thể rời trang này: bài vẫn được chấm và kết quả được lưu lại.</p>
+      ) : null}
       {official?.comment ? (
         <div>
           <h4 className="font-semibold">Nhận xét của giáo viên</h4>

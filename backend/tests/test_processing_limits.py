@@ -38,6 +38,8 @@ def openai(monkeypatch, module, replies):
 
     real = httpx.AsyncClient
     monkeypatch.setattr(module.httpx, "AsyncClient", lambda *a, **k: real(*a, transport=httpx.MockTransport(handler), **k))
+    if hasattr(module, "_http"):  # vision shares the chat calls' connection pool
+        monkeypatch.setattr(module, "_http", lambda: real(transport=httpx.MockTransport(handler)))
 
     async def no_sleep(seconds):
         state["slept"].append(seconds)

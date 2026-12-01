@@ -45,4 +45,7 @@ class ExamFile(Base):
     position = Column(Integer, nullable=False)
     name = Column(String(255), nullable=False)
     media_type = Column(String(32), nullable=False)
-    content = Column(LargeBinary, nullable=False)
+    # The file lives in storage (R2) under storage_key. `content` only holds
+    # files saved before that (migrate_exam_files.py moves them out).
+    storage_key = Column(String(255), nullable=True)
+    content = Column(LargeBinary, nullable=True)

@@ -62,6 +62,16 @@ async def _lifespan(app: FastAPI):
         logging.getLogger(__name__).warning(
             "Stuck-document recovery skipped at startup: %s", exc
         )
+    # Exam grading cut off by the restart is started again the same way
+    # (exam_service.recover_interrupted_grading).
+    try:
+        from app.database import SessionLocal
+        from app.services.exam_service import recover_interrupted_grading
+        count = await recover_interrupted_grading(SessionLocal)
+        if count:
+            logging.getLogger(__name__).info("Grading %d interrupted exam submission(s) again", count)
+    except Exception as exc:  # noqa: BLE001 - startup must stay alive (e.g. no exam tables yet)
+        logging.getLogger(__name__).warning("Exam grading recovery skipped at startup: %s", exc)
     yield
     from app.ai.llm import close_http_client
     await close_http_client()
