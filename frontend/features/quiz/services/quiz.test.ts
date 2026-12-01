@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { initialSubjects } from "@/features/subjects/data/subject.mocks";
 import { questionsForSubject } from "../data/question-bank";
 import { calculateMastery, gradeQuiz, selectQuestions } from "./quiz-engine";
-import { createQuizStore, QUIZ_STORAGE_KEY } from "./quiz-store";
+import { clearSavedQuizzes, createQuizStore, QUIZ_STORAGE_KEY } from "./quiz-store";
 import type { Quiz, QuizAttempt } from "../types";
 
 const questions = questionsForSubject(initialSubjects[0]);
@@ -129,4 +129,32 @@ test("storage failures retain the current session and expose an error", () => {
   store.submit(store.start(id)!);
   assert.equal(store.getSnapshot().attempts.length, 1);
   assert.ok(store.getSnapshot().error);
+});
+
+test("the last download time survives a reload; quizzes the server no longer has leave with their attempts", () => {
+  const { store, storage } = setup();
+  const kept = store.create({ ...input, backendId: "b-kept" });
+  const gone = store.create({ ...input, title: "Đã xóa", backendId: "b-gone" });
+  const local = store.create({ ...input, title: "Chưa đồng bộ" }); // no backendId: never dropped
+  const draft = store.start(gone)!;
+  store.submit(draft);
+
+  store.markSynced("2026-11-30T10:00:00.000Z", ["b-kept"]);
+  const ids = store.getSnapshot().quizzes.map((item) => item.id);
+  assert.deepEqual(new Set(ids), new Set([kept, local]));
+  assert.equal(store.getSnapshot().attempts.length, 0);
+
+  const restored = createQuizStore(() => storage);
+  restored.hydrate();
+  assert.equal(restored.getSnapshot().syncedAt, "2026-11-30T10:00:00.000Z");
+
+  restored.markSynced("2026-11-30T11:00:00.000Z"); // a download without the full id list drops nothing
+  assert.equal(restored.getSnapshot().quizzes.length, 2);
+  assert.equal(restored.getSnapshot().syncedAt, "2026-11-30T11:00:00.000Z");
+});
+
+test("signing out removes the account's saved quizzes", () => {
+  const values = new Map<string, string>([[`${QUIZ_STORAGE_KEY}:u1`, "{}"], [QUIZ_STORAGE_KEY, "{}"], ["other", "x"]]);
+  clearSavedQuizzes({ removeItem: (key: string) => void values.delete(key) }, "u1");
+  assert.deepEqual([...values.keys()], ["other"]);
 });

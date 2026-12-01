@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowRight, BookOpen, Check, Lock } from "lucide-react";
 import { DeskStrip } from "@/components/shared/desk-strip";
+import { WakeServer } from "@/components/shared/server-wake-notice";
 
 // Short marketing page in the app's notebook style. It only describes what the
 // app really does; the pictures are drawn with the app's own classes and use
@@ -94,6 +95,7 @@ const covers = [
 export function LandingPage() {
   return (
     <div className="landing">
+      <WakeServer />
       <header className="landing-top">
         <div className="landing-top-inner">
           <Link href="/" className="brand" aria-label="TuHoc">

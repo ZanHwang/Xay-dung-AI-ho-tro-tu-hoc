@@ -26,6 +26,9 @@ const attemptSchema = draftSchema.extend({
 });
 const savedSchema = z.object({
   quizzes: z.array(quizSchema), drafts: z.array(draftSchema), attempts: z.array(attemptSchema),
+  // Server time of the last download from the server: the next one asks only
+  // for what came after it (use-quizzes.ts).
+  syncedAt: z.string().nullable().optional(),
 }).refine((data) => {
   const quizzes = new Map(data.quizzes.map((quiz) => [quiz.id, quiz]));
   const runs = [...data.drafts, ...data.attempts];
@@ -38,7 +41,7 @@ const savedSchema = z.object({
       });
     });
 });
-type Snapshot = { quizzes: Quiz[]; drafts: QuizDraft[]; attempts: QuizAttempt[]; ready: boolean; error: string | null };
+type Snapshot = { quizzes: Quiz[]; drafts: QuizDraft[]; attempts: QuizAttempt[]; syncedAt: string | null; ready: boolean; error: string | null };
 
 // Scoped by account (userId) since v2 — before that, every account on the
 // same browser shared one unscoped key, leaking quiz history between them.
@@ -46,14 +49,20 @@ type Snapshot = { quizzes: Quiz[]; drafts: QuizDraft[]; attempts: QuizAttempt[];
 // per-account scoping) keep working against the bare key.
 type StorageAccess = Pick<Storage, "getItem" | "setItem"> & { removeItem?: Storage["removeItem"] };
 
+/** Signing out: this account's saved quizzes leave the browser. */
+export function clearSavedQuizzes(storage: Pick<Storage, "removeItem">, userId: string): void {
+  storage.removeItem(`${QUIZ_STORAGE_KEY}:${userId}`);
+  storage.removeItem(QUIZ_STORAGE_KEY);
+}
+
 export function createQuizStore(storage: () => StorageAccess, userId?: string) {
   const key = userId ? `${QUIZ_STORAGE_KEY}:${userId}` : QUIZ_STORAGE_KEY;
-  let state: Snapshot = { quizzes: [], drafts: [], attempts: [], ready: false, error: null };
+  let state: Snapshot = { quizzes: [], drafts: [], attempts: [], syncedAt: null, ready: false, error: null };
   const listeners = new Set<() => void>();
   function publish(next: Snapshot) { state = next; listeners.forEach((listener) => listener()); }
   function commit(next: Snapshot) {
     try {
-      storage().setItem(key, JSON.stringify({ quizzes: next.quizzes, drafts: next.drafts, attempts: next.attempts }));
+      storage().setItem(key, JSON.stringify({ quizzes: next.quizzes, drafts: next.drafts, attempts: next.attempts, syncedAt: next.syncedAt }));
       publish({ ...next, error: null });
     } catch { publish({ ...next, error: "Không thể lưu Quiz trên trình duyệt. Dữ liệu hiện chỉ được giữ trong phiên này." }); }
   }
@@ -74,12 +83,12 @@ export function createQuizStore(storage: () => StorageAccess, userId?: string) {
           migratedFrom = storage().getItem(QUIZ_STORAGE_KEY);
           value = migratedFrom;
         }
-        const data = value === null ? { quizzes: [], drafts: [], attempts: [] } : savedSchema.parse(JSON.parse(value));
+        const data = value === null ? { quizzes: [], drafts: [], attempts: [], syncedAt: null } : savedSchema.parse(JSON.parse(value));
         if (migratedFrom !== null) {
           storage().setItem(key, migratedFrom);
           storage().removeItem?.(QUIZ_STORAGE_KEY);
         }
-        publish({ ...data, ready: true, error: null });
+        publish({ ...data, syncedAt: data.syncedAt ?? null, ready: true, error: null });
       } catch { publish({ ...state, ready: true, error: "Không thể đọc dữ liệu Quiz. Dữ liệu lưu có thể bị lỗi hoặc trình duyệt chặn lưu trữ." }); }
     },
     create(input: Omit<Quiz, "id" | "createdAt">) {
@@ -135,6 +144,24 @@ export function createQuizStore(storage: () => StorageAccess, userId?: string) {
      * questions can't be opened or retaken, so it's skipped rather than
      * added as a useless stub.
      */
+    /** After a download: remember the server's time (the next download asks
+     * only for what came after it) and, when the server listed every quiz
+     * the account still has, drop the ones it no longer has (deleted with
+     * their subject, possibly on another device) with their attempts. */
+    markSynced(syncedAt: string | null, serverQuizIds: string[] | null = null) {
+      if (!state.ready) return;
+      let { quizzes, drafts, attempts } = state;
+      if (serverQuizIds) {
+        const kept = new Set(serverQuizIds);
+        const gone = new Set(quizzes.filter((quiz) => quiz.backendId && !kept.has(quiz.backendId)).map((quiz) => quiz.id));
+        if (gone.size) {
+          quizzes = quizzes.filter((quiz) => !gone.has(quiz.id));
+          drafts = drafts.filter((draft) => !gone.has(draft.quizId));
+          attempts = attempts.filter((attempt) => !gone.has(attempt.quizId));
+        }
+      }
+      commit({ ...state, quizzes, drafts, attempts, syncedAt: syncedAt ?? state.syncedAt });
+    },
     mergeFromServer(apiQuizzes: Quiz[], apiResults: QuizResultResponse[]) {
       if (!state.ready) return;
       // Postgres timestamps have no "Z"/offset suffix; Zod's .datetime()

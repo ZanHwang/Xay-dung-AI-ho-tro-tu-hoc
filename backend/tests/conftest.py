@@ -43,6 +43,15 @@ def isolated_storage(tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def fresh_auth_limits():
+    """Sign-in / sign-up limits count per process: start every test at zero."""
+    from app.utils.rate_limit import auth_limiter
+    auth_limiter.reset()
+    yield auth_limiter
+    auth_limiter.reset()
+
+
+@pytest.fixture(autouse=True)
 def no_external_ai(monkeypatch):
     """Tests must never fall through to a real AI call - mock explicitly."""
     from app.ai.llm import OpenAIProvider
@@ -52,4 +61,5 @@ def no_external_ai(monkeypatch):
         raise AssertionError("Tests must mock AI calls")
 
     monkeypatch.setattr(OpenAIProvider, "generate", blocked)
+    monkeypatch.setattr(OpenAIProvider, "generate_stream", blocked)
     monkeypatch.setattr(EmbeddingProvider, "embed", blocked)

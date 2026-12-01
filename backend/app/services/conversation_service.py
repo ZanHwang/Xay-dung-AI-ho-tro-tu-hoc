@@ -5,8 +5,10 @@ from sqlalchemy import desc, func
 from app.models import Conversation, Message, Subject, MessageRole
 from app.schemas.conversation import ConversationCreate, ConversationUpdate
 from fastapi import HTTPException, status
+from fastapi.concurrency import run_in_threadpool
 import time
-from psycopg2 import OperationalError
+# SQLAlchemy wraps the driver's error: psycopg2's own class never reaches here.
+from sqlalchemy.exc import OperationalError
 
 
 class ConversationService:
@@ -57,7 +59,7 @@ class ConversationService:
             if not subject:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Subject not found"
+                    detail="Không tìm thấy môn học."
                 )
 
         title = data.title or f"Cuộc trò chuyện mới"
@@ -80,7 +82,7 @@ class ConversationService:
         if not conversation:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Conversation not found"
+                detail="Không tìm thấy cuộc trò chuyện."
             )
 
         conversation.title = data.title
@@ -94,7 +96,7 @@ class ConversationService:
         if not conversation:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Conversation not found"
+                detail="Không tìm thấy cuộc trò chuyện."
             )
 
         self.db.delete(conversation)
@@ -113,7 +115,7 @@ class ConversationService:
             if user_id is not None:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Conversation not found"
+                    detail="Không tìm thấy cuộc trò chuyện."
                 )
 
         query = self.db.query(Message).filter(Message.conversation_id == conversation_id)
@@ -153,7 +155,7 @@ class ConversationService:
         if not conversation:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Conversation not found"
+                detail="Không tìm thấy cuộc trò chuyện."
             )
 
         message = Message(
@@ -186,7 +188,17 @@ class ConversationService:
                 time.sleep(1.0 + attempt)
         self.db.refresh(message)
         return message
-    
+
+    async def create_message_async(
+        self, conversation_id: UUID, user_id: UUID, role: MessageRole, content: str, metadata: Optional[str] = None
+    ) -> Message:
+        """create_message for async code: the DB round trips and the retry
+        waits above (time.sleep, up to 6 s when Neon drops the connection)
+        run on a worker thread, so they never freeze the whole server."""
+        return await run_in_threadpool(
+            self.create_message, conversation_id, user_id, role, content, metadata
+        )
+
     def get_conversation_with_last_message(self, conversation: Conversation) -> dict:
         """Get conversation with its last message."""
         last_message = (

@@ -1,4 +1,6 @@
-import { httpClient, getAuthToken } from "@/services/http-client";
+import { API_BASE_URL, ApiError, getAuthToken, httpClient, unauthorized } from "@/services/http-client";
+import { errorMessage, NETWORK_ERROR } from "@/services/api-errors";
+import { documentFiles } from "./blob-cache";
 
 // =============================================================================
 // Backend API Types
@@ -29,6 +31,10 @@ export interface ApiDocument {
   // This document's own AI-detected topics, already ordered - used to group
   // "Tạo Quiz" chips and Lộ trình per document (see backend Document.topics).
   topics: string[];
+  // Looking for those topics (Lộ trình): ready | empty (none found) |
+  // pending | failed - with the reason when failed.
+  topics_status?: "ready" | "empty" | "pending" | "failed";
+  topics_error?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -42,58 +48,10 @@ export interface DocumentListResponse {
 // Config
 // =============================================================================
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "/api";
 export const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB - must match backend
 // Keep in sync with backend/app/services/document_service.py ALLOWED_EXTENSIONS.
 export const ALLOWED_EXTENSIONS = ["pdf"] as const;
 export type AllowedExtension = (typeof ALLOWED_EXTENSIONS)[number];
-
-// =============================================================================
-// Helpers
-// =============================================================================
-
-// Exported so other services (e.g. features/reading/services/reading-api.ts)
-// reuse the exact same base-URL + auth rules instead of duplicating them.
-export function buildUrl(path: string): string {
-  // If API_BASE_URL already ends with /api, do not double it up.
-  const base = API_BASE_URL.endsWith("/api")
-    ? API_BASE_URL
-    : `${API_BASE_URL}/api`;
-  return `${base}${path}`;
-}
-
-export function buildAuthHeaders(includeContentType = true): Record<string, string> {
-  const token = getAuthToken();
-  const headers: Record<string, string> = {};
-  if (includeContentType) headers["Content-Type"] = "application/json";
-  if (token) headers["Authorization"] = `Bearer ${token}`;
-  return headers;
-}
-
-export async function parseErrorFromResponse(response: Response, fallback: string): Promise<never> {
-  return response.text().then((text) => {
-    let message = fallback;
-    if (text) {
-      try {
-        const data = JSON.parse(text);
-        message = data.detail || data.message || message;
-      } catch {
-        // Non-JSON body (e.g. HTML error page) - keep fallback.
-        if (text.length < 200) message = text;
-      }
-    }
-    throw new Error(message);
-  });
-}
-
-// =============================================================================
-// Frontend mapping helpers
-// =============================================================================
-
-/** Convenience mapper that hides the `subject_id: null` case from UI code. */
-export function mapApiDocument(api: ApiDocument): ApiDocument {
-  return api;
-}
 
 // =============================================================================
 // Validation helpers
@@ -142,8 +100,8 @@ export async function listDocuments(subjectId: string): Promise<ApiDocument[]> {
 
 /**
  * Upload a single file to the backend.
- * Uses fetch directly because the shared httpClient only supports JSON bodies
- * and we need multipart/form-data + Authorization header.
+ * An XMLHttpRequest rather than httpClient: only it reports upload progress
+ * (fetch cannot). Its errors and 401 are handled the httpClient way.
  *
  * `subjectId` is optional: when omitted the document is uploaded standalone
  * (not attached to any subject), which is what chat attachments do - the file
@@ -166,7 +124,7 @@ export async function uploadDocument(
 
   return new Promise<ApiDocument>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", buildUrl("/documents/"));
+    xhr.open("POST", `${API_BASE_URL}/documents/`);
     const token = getAuthToken();
     if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
 
@@ -178,28 +136,25 @@ export async function uploadDocument(
       });
     }
 
+    // Same handling as httpClient: 401 ends the session (the app's notice),
+    // errors read through the shared Vietnamese messages.
     xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          const data = JSON.parse(xhr.responseText) as ApiDocument;
-          if (onProgress) onProgress(100);
-          resolve(data);
-        } catch {
-          reject(new Error("Phản hồi từ máy chủ không hợp lệ."));
-        }
-      } else {
-        let message = `Upload thất bại (${xhr.status}).`;
-        try {
-          const data = JSON.parse(xhr.responseText);
-          message = data.detail || data.message || message;
-        } catch {
-          // Keep generic message.
-        }
-        reject(new Error(message));
+      let data: unknown = null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        // not JSON
       }
+      if (xhr.status >= 200 && xhr.status < 300 && data) {
+        if (onProgress) onProgress(100);
+        resolve(data as ApiDocument);
+        return;
+      }
+      if (xhr.status === 401) unauthorized("/documents/");
+      reject(new ApiError(xhr.status >= 200 && xhr.status < 300 ? "Phản hồi từ máy chủ không hợp lệ." : errorMessage(data), xhr.status));
     };
 
-    xhr.onerror = () => reject(new Error("Không thể kết nối máy chủ. Vui lòng kiểm tra mạng."));
+    xhr.onerror = () => reject(new ApiError(NETWORK_ERROR, 0));
     xhr.onabort = () => reject(new Error("Đã hủy upload."));
 
     xhr.send(formData);
@@ -207,7 +162,7 @@ export async function uploadDocument(
 }
 
 /** Poll the status endpoint until the background RAG pipeline finishes. */
-async function waitForDocumentIndexed(documentId: string, timeoutMs = 600000): Promise<ApiDocument> {
+export async function waitForDocumentIndexed(documentId: string, timeoutMs = 600000): Promise<ApiDocument> {
   const deadline = Date.now() + timeoutMs;
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -225,60 +180,15 @@ async function waitForDocumentIndexed(documentId: string, timeoutMs = 600000): P
 }
 
 /**
- * Upload a standalone document (no subject) and wait for its RAG index.
- * Used for chat attachments: the returned id is safe to query in Qdrant.
- * Returns null if the document could not be indexed (so the caller can fall
- * back to plain chat rather than block the message).
- */
-export async function uploadAndIndexDocument(file: File): Promise<string | null> {
-  try {
-    const doc = await uploadDocument(undefined, file);
-    await waitForDocumentIndexed(doc.id);
-    return doc.id;
-  } catch (error) {
-    console.error("Failed to index chat attachment:", error);
-    return null;
-  }
-}
-
-/**
- * Upload a document INTO a subject's library and wait for its RAG index.
- * Used when a chat attachment is explicitly "save to subject X": the file
- * becomes part of that subject's documents (visible on the subject page)
- * and is indexed for RAG. Returns null on failure.
- */
-export async function uploadAndIndexDocumentForSubject(
-  subjectId: string,
-  file: File,
-): Promise<string | null> {
-  try {
-    const doc = await uploadDocument(subjectId, file);
-    await waitForDocumentIndexed(doc.id);
-    return doc.id;
-  } catch (error) {
-    console.error("Failed to index document for subject:", error);
-    return null;
-  }
-}
-
-/**
- * Download a document by id, returns the raw Blob.
- * Uses fetch directly because the response is binary and the httpClient
- * only decodes JSON.
+ * A document's file as a Blob. Kept for this page (blob-cache.ts): opening it
+ * again - reader or preview - does not download it again.
  */
 export async function downloadDocumentBlob(id: string): Promise<Blob> {
-  // Use the dedicated download endpoint so the response is a file stream
-  // rather than the JSON metadata returned by `GET /documents/{id}`.
-  const response = await fetch(buildUrl(`/documents/${encodeURIComponent(id)}/download`), {
-    method: "GET",
-    headers: buildAuthHeaders(false),
-  });
-
-  if (!response.ok) {
-    return parseErrorFromResponse(response, `Tải xuống thất bại (${response.status}).`);
-  }
-
-  return response.blob();
+  const kept = documentFiles.get(id);
+  if (kept) return kept;
+  const blob = await httpClient.getBlob(`/documents/${encodeURIComponent(id)}/download`);
+  documentFiles.set(id, blob);
+  return blob;
 }
 
 /**
@@ -287,6 +197,7 @@ export async function downloadDocumentBlob(id: string): Promise<Blob> {
  */
 export async function removeDocument(id: string): Promise<void> {
   await httpClient.delete(`/documents/${encodeURIComponent(id)}`);
+  documentFiles.delete(id);
 }
 
 /**
@@ -297,44 +208,31 @@ export async function removeDocument(id: string): Promise<void> {
  * Calls `POST /api/documents/{id}/reprocess`.
  */
 export async function reprocessDocument(id: string): Promise<ApiDocument> {
+  documentFiles.delete(id);
   return httpClient.post<ApiDocument>(`/documents/${encodeURIComponent(id)}/reprocess`, {});
 }
 
-/**
- * Fetch an extracted figure image for a document as a Blob.
- * The endpoint is auth-protected, so this uses the same fetch + header
- * pattern as `downloadDocumentBlob` (an `<img>` cannot send headers).
- */
+/** An extracted figure image of a document (auth-protected: an <img src>
+ * cannot send the bearer header, so it is fetched as a Blob). */
 export async function downloadDocumentFigure(documentId: string, filename: string): Promise<Blob> {
-  const response = await fetch(
-    buildUrl(`/documents/${encodeURIComponent(documentId)}/figures/${encodeURIComponent(filename)}`),
-    { method: "GET", headers: buildAuthHeaders(false) }
-  );
-  if (!response.ok) {
-    return parseErrorFromResponse(response, `Không tải được hình (${response.status}).`);
-  }
-  return response.blob();
+  return httpClient.getBlob(`/documents/${encodeURIComponent(documentId)}/figures/${encodeURIComponent(filename)}`);
 }
 
-/**
- * Rasterized image of one page of the document's original PDF (see Lộ trình
- * "Học" screen's excerpts). Same auth-protected fetch pattern as
- * `downloadDocumentFigure` - an `<img src>` cannot send a bearer header.
- */
+/** Rasterized image of one page of the document's original PDF (Lộ trình
+ * "Học" excerpts). Fetched as a Blob like downloadDocumentFigure. */
 export async function downloadDocumentPage(documentId: string, pageNo: number): Promise<Blob> {
-  const response = await fetch(
-    buildUrl(`/documents/${encodeURIComponent(documentId)}/pages/${pageNo}/image`),
-    { method: "GET", headers: buildAuthHeaders(false) }
-  );
-  if (!response.ok) {
-    return parseErrorFromResponse(response, `Không tải được trang (${response.status}).`);
-  }
-  return response.blob();
+  return httpClient.getBlob(`/documents/${encodeURIComponent(documentId)}/pages/${pageNo}/image`);
 }
 
 // =============================================================================
 // Public service object
 // =============================================================================
+
+/** Look for a document's Lộ trình topics again (after the AI failed or
+ * found none), without processing the file again. */
+export async function retryDocumentTopics(id: string): Promise<ApiDocument> {
+  return httpClient.post<ApiDocument>(`/documents/${encodeURIComponent(id)}/topics/retry`, {});
+}
 
 export const documentApi = {
   list: listDocuments,
@@ -342,4 +240,5 @@ export const documentApi = {
   download: downloadDocumentBlob,
   remove: removeDocument,
   reprocess: reprocessDocument,
+  retryTopics: retryDocumentTopics,
 };

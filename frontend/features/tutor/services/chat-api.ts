@@ -6,6 +6,7 @@ import type {
   ChatImage,
   ChatRequest,
   ChatResponse,
+  ChatStreamHandlers,
   Conversation,
   ChatMessage,
   ConversationListResponse,
@@ -202,36 +203,34 @@ export const chatApi = {
       conversation_id: response.message.conversation_id,
     };
   },
+
+  /**
+   * Send a message and receive the answer piece by piece. Resolves with the
+   * saved answer; rejects with the server's sentence when it fails (the
+   * question stays saved - send again with retry_message_id).
+   */
+  async streamChat(request: ChatRequest, handlers: ChatStreamHandlers = {}): Promise<{
+    message: ChatMessage;
+    sources: MessageSource[];
+    grounded: boolean;
+  }> {
+    let done: { message: ApiMessage; sources?: MessageSource[]; grounded?: boolean } | null = null;
+    let failure: string | null = null;
+    await httpClient.stream("/conversations/chat/stream", request, ({ event, data }) => {
+      const body = (data ?? {}) as Record<string, unknown>;
+      if (event === "start") handlers.onStart?.(body as Parameters<NonNullable<ChatStreamHandlers["onStart"]>>[0]);
+      else if (event === "status") handlers.onStatus?.(String(body.text ?? ""));
+      else if (event === "delta") handlers.onDelta?.(String(body.text ?? ""));
+      else if (event === "done") done = body as unknown as typeof done;
+      else if (event === "error") failure = String(body.message ?? "") || "Không trả lời được. Bạn thử lại nhé.";
+    });
+    if (failure) throw new Error(failure);
+    const finished = done as { message: ApiMessage; sources?: MessageSource[]; grounded?: boolean } | null;
+    if (!finished) throw new Error("Mất kết nối khi đang trả lời. Bạn thử lại nhé.");
+    return {
+      message: mapMessage(finished.message),
+      sources: finished.sources ?? [],
+      grounded: Boolean(finished.grounded),
+    };
+  },
 };
-
-// =============================================================================
-// Demo/Mock Data (for development without backend)
-// =============================================================================
-
-const DEMO_CONVERSATIONS: Conversation[] = [
-  {
-    id: "conv-1",
-    subjectId: "demo-1",
-    title: "Giải tích - Đạo hàm",
-    createdAt: new Date(Date.now() - 86400000).toISOString(),
-    updatedAt: new Date(Date.now() - 3600000).toISOString(),
-    lastMessage: "Đạo hàm của hàm hợp...",
-    messages: [],
-  },
-  {
-    id: "conv-2",
-    subjectId: "demo-3",
-    title: "Python - List comprehension",
-    createdAt: new Date(Date.now() - 172800000).toISOString(),
-    updatedAt: new Date(Date.now() - 7200000).toISOString(),
-    lastMessage: "Cách sử dụng map() và filter()...",
-    messages: [],
-  },
-];
-
-/**
- * Get demo conversations (for development/fallback)
- */
-export function getDemoConversations(): Conversation[] {
-  return DEMO_CONVERSATIONS;
-}

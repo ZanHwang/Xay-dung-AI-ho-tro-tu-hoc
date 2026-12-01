@@ -8,8 +8,6 @@ index-time calls (ocr_page, caption_figure) raise AIAccountError instead when
 the account itself cannot serve calls (no quota, bad key): every later page
 would fail the same way. Exam grading raises AIServiceError for service failures
 so an unavailable AI provider is not reported as an unreadable student file.
-Calls hit OpenAI directly (the Groq mirror has no vision endpoint), so these
-work regardless of the configured LLM_PROVIDER.
 """
 import asyncio
 import base64
@@ -30,6 +28,14 @@ OCR_PROMPT = (
     "đúng 1 dòng ngay tại vị trí của nó: [Hình: loại hình, nội dung chính, nhãn/số "
     "liệu quan trọng]. Trả về CHỈ nội dung của trang, không thêm nhận xét hay tiêu đề."
 )
+CHAT_IMAGE_PROMPT = (
+    "Người học gửi ảnh này kèm câu hỏi (thường là ảnh chụp đề bài, vở ghi, sách hoặc "
+    "màn hình). Hãy chép lại CHÍNH XÁC toàn bộ chữ trong ảnh, giữ nguyên đánh số câu, "
+    "ý a/b/c và bảng; công thức toán viết dạng LaTeX trong $...$. Với mỗi hình vẽ, đồ "
+    "thị hay sơ đồ, viết 1 dòng [Hình: loại hình, nội dung, nhãn/số liệu]. Nếu ảnh "
+    "không có chữ, mô tả ngắn gọn nội dung ảnh. Không giải bài, không thêm nhận xét."
+)
+
 # Marker the OCR prompt asks for: a scanned page whose text has it carries a
 # figure the model can look at again at question time (see figures.py).
 FIGURE_LINE = "[Hình:"
@@ -122,6 +128,7 @@ async def _call(
     max_tokens: int = 800,
     structured: bool = False,
     raise_account_errors: bool = False,
+    detail: Optional[str] = None,
 ) -> Optional[str]:
     """One vision/text call, retried on transient errors. Returns the text,
     or None on failure. With `raise_account_errors`, an exhausted quota or a
@@ -138,7 +145,7 @@ async def _call(
                 "type": "image_url",
                 "image_url": {
                     "url": f"data:{image_mime};base64,{base64.b64encode(image).decode()}",
-                    **({"detail": "high"} if structured else {}),
+                    **({"detail": "high"} if structured else {"detail": detail} if detail else {}),
                 },
             }
         )
@@ -202,6 +209,16 @@ async def exam_json(prompt: str, image: bytes | None = None) -> str:
 async def ocr_page(page_png: bytes) -> Optional[str]:
     """Transcribe a scanned page image to plain text (math as LaTeX)."""
     return await _call(OCR_PROMPT, page_png, max_tokens=1500, raise_account_errors=True)
+
+
+async def transcribe_chat_image(image: bytes, mime: str) -> Optional[str]:
+    """An image attached to an AI Tutor question, written out as text once
+    (high detail): kept with the message, so later turns and the document
+    search use the text instead of paying for the image again. None if the
+    image could not be read; AIAccountError when the account cannot serve."""
+    return await _call(
+        CHAT_IMAGE_PROMPT, image, mime, max_tokens=2000, raise_account_errors=True, detail="high",
+    )
 
 
 async def caption_figure(figure_png: bytes, mime: str = "image/png") -> Optional[str]:

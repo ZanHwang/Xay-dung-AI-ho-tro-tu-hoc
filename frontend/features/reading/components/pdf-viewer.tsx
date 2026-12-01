@@ -91,20 +91,24 @@ export function PdfViewer({
   /** Lazy-load pdf.js once, only on the client (window is guaranteed here). */
   function loadPdfjs(): Promise<PdfjsModule> {
     if (!pdfjsPromise.current) {
-      pdfjsPromise.current = Promise.all([
-        import("pdfjs-dist/legacy/build/pdf.mjs"),
-        import("pdfjs-dist/legacy/build/pdf.worker.min.mjs"),
-      ])
-        .then(([pdfjs, pdfjsWorker]) => {
-          // pdf.js checks globalThis.pdfjsWorker?.WorkerMessageHandler and,
-          // when present, runs the worker on the MAIN THREAD ("fake worker")
-          // instead of `new Worker(...)`. We need this in dev because the
-          // dedicated module worker crashes: Vite serves the worker file with
-          // an injected `/@vite/client` import, and that client references
-          // `window` at module scope - undefined in a worker realm.
-          // Importing the worker module sets globalThis.pdfjsWorker itself
-          // (its own side effect); `??=` just makes it explicit.
-          (globalThis as { pdfjsWorker?: unknown }).pdfjsWorker ??= pdfjsWorker;
+      pdfjsPromise.current = import("pdfjs-dist/legacy/build/pdf.mjs")
+        .then(async (pdfjs) => {
+          if (process.env.NODE_ENV === "production") {
+            // A dedicated Web Worker: parsing and drawing pages stay off the
+            // main thread, so scrolling and typing do not stall while a page
+            // renders. If the worker cannot start, pdf.js itself falls back
+            // to running it on the main thread (PDFWorker -> setupFakeWorker).
+            const { default: workerUrl } = await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url");
+            pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+          } else {
+            // Dev only: the dedicated module worker crashes there - Vite serves
+            // the worker file with an injected `/@vite/client` import, and that
+            // client references `window`, undefined in a worker realm. With
+            // globalThis.pdfjsWorker set, pdf.js runs the worker on the main
+            // thread ("fake worker") instead of `new Worker(...)`.
+            const pdfjsWorker = await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs");
+            (globalThis as { pdfjsWorker?: unknown }).pdfjsWorker ??= pdfjsWorker;
+          }
           return pdfjs;
         })
         .catch((err) => {

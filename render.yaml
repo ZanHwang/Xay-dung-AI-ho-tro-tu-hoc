@@ -25,8 +25,6 @@ services:
         sync: false
       - key: QDRANT_COLLECTION_NAME
         sync: false
-      - key: LLM_PROVIDER
-        sync: false
       - key: OPENAI_API_KEY
         sync: false
       - key: OPENAI_MODEL

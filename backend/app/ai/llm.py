@@ -1,120 +1,263 @@
-from typing import Optional, Dict, Any, List
-import httpx
+from typing import Optional, Dict, Any, List, AsyncIterator, Tuple
+import asyncio
+import base64
 import json
+import logging
+
+import httpx
+
+from app.ai.errors import AIAccountError, AIUnavailableError, MISSING_KEY_MESSAGE, account_error
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 # Note on math: the frontend renders math via remark-math + katex, but ONLY
 # when the model wraps formulas in $...$ (inline) or $$...$$ (display). A bare
 # "x^2" is shown literally. So every math-capable prompt carries MATH_RULE.
 # Defined here (not orchestrator.py, which imports llm_manager FROM this
 # module) so orchestrator.py/reading_service.py can import it without a cycle.
+# Worded as a pure display rule: an earlier "Khi viết công thức / biểu thức
+# toán..." made the model read "công thức tiếng Anh" (English grammar
+# structures) as maths formulas in English (measured: 4/4 times).
 MATH_RULE = (
-    "- Khi viết công thức / biểu thức toán, LUÔN bọc bằng $...$ (trong câu) và "
-    "$$...$$ (cô lập) để render dạng toán. Ví dụ: $x^2$, $\\frac{a}{b}$, "
-    "$\\int f(x)\\,dx$, $\\log_2 n$ — KHÔNG viết trần như x^2 hay a/b."
+    "- Quy tắc trình bày (không nói gì về chủ đề câu hỏi): ký hiệu hay biểu thức "
+    "toán học nào xuất hiện trong câu trả lời thì bọc trong $...$ (trong dòng) hoặc "
+    "$$...$$ (riêng dòng), ví dụ $x^2$, $\\frac{a}{b}$ — không viết trần như x^2 hay a/b."
 )
 
 
-class LLMProvider:
-    """Abstract LLM provider interface."""
+OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
+# Transient failures worth another try (not 401 / insufficient_quota - see
+# errors.account_error, those raise AIAccountError at once).
+_RETRYABLE_STATUS = {408, 409, 429, 500, 502, 503, 504}
+_ATTEMPTS = 3
+_BACKOFF_CAP_SECONDS = 10.0
+# Connecting should be quick; a long answer (4000 tokens) can take ~1 min to
+# write, so reading gets room to finish instead of being cut at 60 s.
+_TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 
-    async def generate(self, prompt: str, **kwargs) -> str:
-        raise NotImplementedError
+_client: Optional[httpx.AsyncClient] = None
 
 
-class OpenAIProvider(LLMProvider):
-    """OpenAI GPT provider."""
+def _http() -> httpx.AsyncClient:
+    """One shared connection pool for every chat call (no new TLS handshake
+    per call). Closed on shutdown by close_http_client (main.py)."""
+    global _client
+    if _client is None or _client.is_closed:
+        _client = httpx.AsyncClient(timeout=_TIMEOUT)
+    return _client
+
+
+async def close_http_client() -> None:
+    global _client
+    if _client is not None and not _client.is_closed:
+        await _client.aclose()
+    _client = None
+
+
+def _wait_seconds(attempt: int, response: Optional[httpx.Response]) -> float:
+    """Retry-After when OpenAI sends one, else 2s, 4s; capped."""
+    if response is not None:
+        try:
+            return min(float(response.headers.get("Retry-After", "")), _BACKOFF_CAP_SECONDS)
+        except ValueError:
+            pass
+    return min(2.0 ** attempt, _BACKOFF_CAP_SECONDS)
+
+
+class OpenAIProvider:
+    """OpenAI chat completions. Never returns a made-up answer: a call that
+    cannot be served raises AIAccountError (no quota, bad/missing key) or
+    AIUnavailableError (still failing after retries)."""
 
     def __init__(self):
-        self.api_key = settings.openai_api_key
         self.model = settings.openai_model
-        if settings.llm_provider == "groq":
-            self.api_url = "https://api.groq.com/openai/v1/chat/completions"
-        else:
-            self.api_url = "https://api.openai.com/v1/chat/completions"
 
-    async def generate(self, prompt: str, **kwargs) -> str:
-        """Generate response using OpenAI API."""
-        if not self.api_key:
-            return self._mock_response(prompt)
+    def _headers(self) -> Dict[str, str]:
+        if not settings.openai_api_key:
+            raise AIAccountError(MISSING_KEY_MESSAGE)
+        return {"Authorization": f"Bearer {settings.openai_api_key}", "Content-Type": "application/json"}
 
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json"
-        }
-
-        # messages: full multi-turn list when LLMManager passes one
-        # (proper OpenAI roles); fall back to a single user message.
-        data = {
-            "model": self.model,
+    def _payload(self, prompt: str, kwargs: Dict[str, Any], stream: bool) -> Dict[str, Any]:
+        payload = {
+            "model": kwargs.get("model") or self.model,
+            # messages: full multi-turn list when LLMManager passes one
+            # (proper OpenAI roles); else a single user message.
             "messages": kwargs.get("messages") or [{"role": "user", "content": prompt}],
             "temperature": kwargs.get("temperature", 0.7),
             # 4000 tokens (~3000 words): enough for fuller, multi-step
             # explanations. gpt-4o-mini allows up to 16k output tokens.
-            "max_tokens": kwargs.get("max_tokens", 4000)
+            "max_tokens": kwargs.get("max_tokens", 4000),
         }
+        if stream:
+            payload["stream"] = True
+        return payload
 
-        async with httpx.AsyncClient() as client:
+    async def generate(self, prompt: str, **kwargs) -> str:
+        headers = self._headers()
+        payload = self._payload(prompt, kwargs, stream=False)
+        response: Optional[httpx.Response] = None
+        for attempt in range(1, _ATTEMPTS + 1):
+            response = None
             try:
-                response = await client.post(
-                    self.api_url,
-                    headers=headers,
-                    json=data,
-                    timeout=60.0
-                )
-                response.raise_for_status()
-                result = response.json()
-                return result["choices"][0]["message"]["content"]
-            except httpx.HTTPError:
-                return self._mock_response(prompt)
+                response = await _http().post(OPENAI_CHAT_URL, headers=headers, json=payload)
+            except httpx.RequestError as exc:  # timeout / connection reset: retried
+                logger.warning("OpenAI call failed (attempt %d): %s", attempt, exc)
+            if response is not None:
+                problem = account_error(response)
+                if problem is not None:
+                    raise problem
+                if response.status_code < 400:
+                    break
+                logger.warning("OpenAI answered %d (attempt %d)", response.status_code, attempt)
+                if response.status_code not in _RETRYABLE_STATUS:
+                    raise AIUnavailableError()
+            if attempt < _ATTEMPTS:
+                await asyncio.sleep(_wait_seconds(attempt, response))
+        if response is None or response.status_code >= 400:
+            raise AIUnavailableError()
+        try:
+            content = response.json()["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, ValueError, TypeError):
+            raise AIUnavailableError()
+        if not content or not content.strip():
+            raise AIUnavailableError()
+        return content
 
-    def _mock_response(self, prompt: str) -> str:
-        """Mock response when API key is not set."""
-        return (
-            "[Placeholder] Đây là câu trả lời mẫu.\n\n"
-            f"Câu hỏi của bạn: {prompt[:100]}...\n\n"
-            "Vui lòng cấu hình API key để sử dụng AI thực sự."
-        )
+    async def generate_stream(self, prompt: str, **kwargs) -> AsyncIterator[str]:
+        """Yield the answer piece by piece as OpenAI writes it. Retried like
+        generate() only while nothing has been yielded yet - once text has
+        reached the caller, a failure raises AIUnavailableError instead of
+        starting the answer over."""
+        headers = self._headers()
+        payload = self._payload(prompt, kwargs, stream=True)
+        started = False
+        for attempt in range(1, _ATTEMPTS + 1):
+            failed: Optional[httpx.Response] = None
+            try:
+                async with _http().stream("POST", OPENAI_CHAT_URL, headers=headers, json=payload) as response:
+                    if response.status_code >= 400:
+                        await response.aread()
+                        problem = account_error(response)
+                        if problem is not None:
+                            raise problem
+                        logger.warning("OpenAI answered %d (attempt %d)", response.status_code, attempt)
+                        if response.status_code not in _RETRYABLE_STATUS:
+                            raise AIUnavailableError()
+                        failed = response
+                    else:
+                        async for line in response.aiter_lines():
+                            if not line.startswith("data:"):
+                                continue
+                            data = line[5:].strip()
+                            if data == "[DONE]":
+                                break
+                            try:
+                                piece = json.loads(data)["choices"][0]["delta"].get("content")
+                            except (KeyError, IndexError, ValueError, TypeError, AttributeError):
+                                continue
+                            if piece:
+                                started = True
+                                yield piece
+                        if not started:
+                            raise AIUnavailableError()
+                        return
+            except httpx.RequestError as exc:
+                logger.warning("OpenAI stream failed (attempt %d): %s", attempt, exc)
+                if started:
+                    raise AIUnavailableError()
+            if attempt < _ATTEMPTS:
+                await asyncio.sleep(_wait_seconds(attempt, failed))
+        raise AIUnavailableError()
+
+
+def _user_content(prompt: str, images: Optional[List[Tuple[bytes, str]]]) -> Any:
+    """The user turn: plain text, or text + images at LOW detail (~85 base
+    tokens each; the answer gets the images' full transcript as text, the
+    picture only for layout - see chat_service image handling)."""
+    if not images:
+        return prompt
+    parts: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
+    for data, mime in images:
+        parts.append({
+            "type": "image_url",
+            "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}", "detail": "low"},
+        })
+    return parts
 
 
 class LLMManager:
     """Manager for LLM providers."""
 
     def __init__(self):
-        self._provider = None
+        self._provider: Optional[OpenAIProvider] = None
 
     @property
-    def provider(self) -> LLMProvider:
+    def provider(self) -> OpenAIProvider:
         if self._provider is None:
             self._provider = OpenAIProvider()
         return self._provider
+
+    @staticmethod
+    def _build(
+        prompt: str,
+        system_prompt: Optional[str],
+        history: Optional[List[Dict[str, Any]]],
+        images: Optional[List[Tuple[bytes, str]]],
+        kwargs: Dict[str, Any],
+    ) -> Tuple[str, Dict[str, Any]]:
+        """Builds a proper OpenAI `messages` array: [system?, ...history, user].
+        Without history or images (and without `separate_system=True`), keeps
+        the legacy single user message built from `system_prompt + prompt` so
+        those callers (quiz, topics, grading) behave as before. Answers to
+        people always pass separate_system: pasted in front of the question,
+        the instructions read as part of it."""
+        separate = kwargs.pop("separate_system", False)
+        if history or images or (separate and system_prompt):
+            messages: List[Dict[str, Any]] = []
+            if system_prompt:
+                messages.append({"role": "system", "content": system_prompt})
+            messages.extend(history or [])
+            messages.append({"role": "user", "content": _user_content(prompt, images)})
+            return prompt, {**kwargs, "messages": messages}
+        full_prompt = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
+        return full_prompt, kwargs
 
     async def generate(
         self,
         prompt: str,
         system_prompt: Optional[str] = None,
-        history: Optional[List[Dict[str, str]]] = None,
+        history: Optional[List[Dict[str, Any]]] = None,
+        images: Optional[List[Tuple[bytes, str]]] = None,
         **kwargs
     ) -> str:
-        """Generate response with optional system prompt and multi-turn history.
+        """The whole answer at once. Raises AIAccountError / AIUnavailableError
+        instead of ever returning a placeholder."""
+        text, call_kwargs = self._build(prompt, system_prompt, history, images, kwargs)
+        return await self.provider.generate(text, **call_kwargs)
 
-        Builds a proper OpenAI `messages` array: [system?, ...history, user].
-        When `history` is omitted (or empty), falls back to the legacy single
-        user message built from `system_prompt + prompt` so callers that do
-        not pass history behave exactly as before.
-        """
-        if history:
-            messages: List[Dict[str, Any]] = []
-            if system_prompt:
-                messages.append({"role": "system", "content": system_prompt})
-            messages.extend(history)
-            messages.append({"role": "user", "content": prompt})
-            return await self.provider.generate(prompt, messages=messages, **kwargs)
+    async def generate_stream(
+        self,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        history: Optional[List[Dict[str, Any]]] = None,
+        images: Optional[List[Tuple[bytes, str]]] = None,
+        **kwargs
+    ) -> AsyncIterator[str]:
+        """Like generate(), piece by piece (see OpenAIProvider.generate_stream)."""
+        text, call_kwargs = self._build(prompt, system_prompt, history, images, kwargs)
+        async for piece in self.provider.generate_stream(text, **call_kwargs):
+            yield piece
 
-        full_prompt = prompt
-        if system_prompt:
-            full_prompt = f"{system_prompt}\n\n{prompt}"
-        return await self.provider.generate(full_prompt, **kwargs)
+    async def _generate_or_empty(self, prompt: str, **kwargs) -> str:
+        """For the quiz / topic / grading helpers below: an AI failure gives
+        "" so each keeps its existing "unusable answer" fallback (they are
+        reviewed separately - region 3/4)."""
+        try:
+            return await self.generate(prompt, **kwargs)
+        except (AIAccountError, AIUnavailableError) as exc:
+            logger.warning("AI call failed, helper falls back: %s", exc)
+            return ""
 
     async def generate_quiz(
         self,
@@ -149,7 +292,7 @@ Trả lời theo format JSON như sau:
         if context:
             prompt = f"Dựa trên nội dung sau:\n{context}\n\n{prompt}"
 
-        response = await self.generate(prompt)
+        response = await self._generate_or_empty(prompt)
 
         # Try to parse JSON from response
         try:
@@ -193,122 +336,129 @@ Trả lời theo format JSON như sau:
             pass
         return None
 
-    async def verify_quiz_question(
+    async def verify_quiz_questions(
         self,
         subject: str,
         topic: Optional[str],
-        question: Dict[str, Any],
+        questions: List[Dict[str, Any]],
         context: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """AI critic: does this generated question actually belong to the
-        subject/topic, and is the marked answer correct?
-
-        Returns {"ok": bool, "reason": str}. A missing/unknown `ok` is
-        treated as NOT verified (fail-closed) so only confirmed questions
-        reach the shared bank.
-        """
-        scope = topic or subject
-        prompt = f"""Bạn là giám khảo câu hỏi. Kiểm tra câu hỏi sau thuộc đúng phạm vi "{scope}" (môn: {subject}) và đáp án được đánh dấu là ĐÚNG.
-{f"Nội dung tham khảo:\n{context}\n" if context else ""}
-Câu hỏi: {question.get('question_text')}
-Đáp án: {question.get('options')}
-Đáp án đúng (index): {question.get('correct_answer')}
-
-Trả lời JSON ngắn gọn: {{"ok": true|false, "reason": "lý do"}}
-Chỉ trả lời JSON, không kèm văn bản khác."""
-        response = await self.generate(prompt)
-        verdict = self._parse_json_object(response) or {}
-        ok = bool(verdict.get("ok"))
-        reason = str(verdict.get("reason") or "").strip()
-        if not reason:
-            reason = "Đáp án chưa rõ ràng" if not ok else "Đúng phạm vi"
-        return {"ok": ok, "reason": reason}
-
-    async def suggest_topics(
-        self,
-        subject: str,
-        context: Optional[str] = None,
-        limit: int = 8,
-        existing_topics: Optional[List[str]] = None,
-    ) -> List[str]:
-        """Ask the LLM for the main topics covered in the provided document
-        context. Returns a list of topic names (may be empty).
-
-        `existing_topics`, when given, asks the model to skip anything that
-        means the same as one of them - even phrased differently (e.g.
-        "Entropy" vs "Entropy thông tin") - which a plain string-equality
-        dedupe downstream can't catch.
-        """
-        existing_block = ""
-        if existing_topics:
-            bullet_list = "\n".join(f"- {t}" for t in existing_topics)
-            existing_block = (
-                f"\n\nCác chủ đề đã có sẵn cho môn này (KHÔNG liệt kê lại, kể cả khi diễn đạt khác đi "
-                f"nhưng cùng một ý):\n{bullet_list}\n"
-            )
-        prompt = f"""Từ nội dung tài liệu của môn "{subject}" dưới đây, liệt kê tối đa {limit} chủ đề kiến thức chính MỚI được đề cập (rút gọn, đúng lĩnh vực, không trùng nhau).{existing_block}
-{context or "(không có nội dung)"}
-
-Trả lời JSON: {{"topics": ["chủ đề 1", "chủ đề 2", ...]}}
-Chỉ trả lời JSON. Nếu không có chủ đề nào thực sự mới, trả {{"topics": []}}."""
-        response = await self.generate(prompt)
-        parsed = self._parse_json_object(response) or {}
-        topics = parsed.get("topics") or []
-        result: List[str] = []
-        for t in topics:
-            if isinstance(t, str) and t.strip():
-                result.append(t.strip())
-            if len(result) >= limit:
-                break
-        return result
-
-    async def order_topics(
-        self,
-        subject: str,
-        ordered: List[str],
-        new_topics: List[str],
-    ) -> List[str]:
-        """Merge `new_topics` into `ordered`, asking the LLM to place every
-        topic in a sensible learn-this-before-that sequence (used by Lộ
-        trình's real topic gating - see PathService.topic_progress).
-
-        Strictly validated: the result is only trusted if it contains EXACTLY
-        the same set of topics as `ordered | new_topics` (no dropped/added/
-        reworded entries). Any mismatch, or an unusable response, falls back
-        to the old behavior of just appending `new_topics` at the end - never
-        loses a topic.
-        """
-        fallback = ordered + [t for t in new_topics if t not in ordered]
-        if not new_topics:
-            return ordered
-        expected = set(ordered) | set(new_topics)
-
-        existing_block = (
-            "\n".join(f"{i+1}. {t}" for i, t in enumerate(ordered))
-            if ordered else "(chưa có chủ đề nào)"
+    ) -> List[Dict[str, Any]]:
+        """AI critic for a whole set at once (one call, the material sent
+        once): for each question, does it belong to the subject/topic and is
+        the marked answer right? Returns [{"ok": bool, "reason": str}] in the
+        same order. A question missing from the reply, or an unusable reply,
+        counts as NOT verified (fail-closed)."""
+        if not questions:
+            return []
+        listing = "\n\n".join(
+            f"Câu {i}: {q.get('question_text')}\n"
+            + "\n".join(f"  {chr(65 + j)}. {opt}" for j, opt in enumerate(q.get("options") or []))
+            + f"\n  Đáp án được đánh dấu đúng: {chr(65 + int(q.get('correct_answer') or 0))}"
+            for i, q in enumerate(questions, 1)
         )
-        new_block = "\n".join(f"- {t}" for t in new_topics)
-        prompt = f"""Môn học: "{subject}".
-Danh sách chủ đề đã có, ĐANG theo đúng thứ tự nên học trước-sau:
-{existing_block}
+        if topic:
+            scope_rule = (
+                f'(1) câu hỏi kiểm tra ĐÚNG chủ đề "{topic}" (môn {subject}) — câu chỉ thuộc môn hoặc thuộc chủ đề '
+                f"khác của môn (dù gần) thì KHÔNG đạt;"
+            )
+        else:
+            scope_rule = f'(1) câu hỏi thuộc môn "{subject}";'
+        prompt = f"""Bạn là giám khảo câu hỏi trắc nghiệm, chấm khắt khe. Với TỪNG câu dưới đây, kiểm tra độc lập:
+{scope_rule}
+(2) đáp án được đánh dấu là đúng, là đáp án DUY NHẤT đúng, và (khi có nội dung tham khảo) có căn cứ trong nội dung đó;
+(3) câu hỏi rõ ràng, không mơ hồ. Chỉ cần sai một điều kiện là KHÔNG đạt.
+{f"Nội dung tham khảo:{chr(10)}{context}{chr(10)}" if context else ""}
+{listing}
 
-Các chủ đề MỚI cần chèn thêm vào danh sách trên (giữ nguyên chữ, không viết lại):
-{new_block}
-
-Hãy trả về TOÀN BỘ danh sách (cả chủ đề cũ và mới), sắp xếp lại theo đúng thứ tự
-nên học trước - sau hợp lý nhất cho môn này (kiến thức nền trước, nâng cao sau).
-Giữ nguyên văn từng chủ đề (không đổi chữ, không bỏ sót, không thêm chủ đề khác).
-
-Trả lời JSON: {{"topics": ["chủ đề theo đúng thứ tự", ...]}}
+Trả lời JSON: {{"results": [{{"index": 1, "ok": true|false, "reason": "lý do ngắn"}}, ...]}} — đủ {len(questions)} câu, đúng thứ tự.
 Chỉ trả lời JSON."""
-        response = await self.generate(prompt)
+        response = await self._generate_or_empty(
+            prompt, temperature=0.0, max_tokens=150 + 60 * len(questions), model=settings.quality_model,
+        )
         parsed = self._parse_json_object(response) or {}
-        topics = parsed.get("topics")
-        if not isinstance(topics, list):
-            return fallback
-        result = [t.strip() for t in topics if isinstance(t, str) and t.strip()]
-        if set(result) != expected or len(result) != len(expected):
-            return fallback
+        by_index: Dict[int, Dict[str, Any]] = {}
+        for item in parsed.get("results") or []:
+            if isinstance(item, dict) and isinstance(item.get("index"), int):
+                by_index[item["index"]] = item
+        out = []
+        for i in range(1, len(questions) + 1):
+            item = by_index.get(i) or {}
+            ok = item.get("ok") is True
+            reason = str(item.get("reason") or "").strip() or ("Đúng phạm vi" if ok else "Chưa kiểm được")
+            out.append({"ok": ok, "reason": reason})
+        return out
+
+    async def list_topics(self, subject: str, text: str, part: int = 1, parts: int = 1) -> List[str]:
+        """The knowledge topics that one part of a document actually covers,
+        in the order they appear. No fixed number: each topic is one study
+        session and one quiz's worth of material."""
+        where = f" (phần {part}/{parts} của tài liệu)" if parts > 1 else ""
+        prompt = f"""Đây là nội dung một tài liệu của môn "{subject}"{where}.
+Liệt kê các CHỦ ĐỀ KIẾN THỨC mà nội dung này thực sự trình bày, theo thứ tự xuất hiện.
+- Mỗi chủ đề là một phần kiến thức đủ cho một buổi học và một bài quiz khoảng 10-20 câu:
+  không quá vụn (một định nghĩa lẻ), không quá rộng (cả tài liệu). Thước đo cỡ (không phải số
+  bắt buộc): một chủ đề thường ứng với khoảng 2-4 trang nội dung; mỗi nhóm kiến thức có nội dung
+  riêng (ví dụ từng nhóm chất, từng kỹ thuật, từng loại) là một chủ đề riêng.
+- Chỉ liệt kê chủ đề có nội dung thật trong tài liệu; KHÔNG thêm cho đủ số, KHÔNG gộp cho bớt số.
+- Bỏ phần không phải kiến thức (mục lục, lời nói đầu, thông tin hành chính).
+- Tên chủ đề ngắn gọn, đúng thuật ngữ trong tài liệu.
+
+{text}
+
+Trả lời JSON: {{"topics": ["chủ đề 1", "chủ đề 2", ...]}}. Chỉ trả lời JSON."""
+        response = await self.generate(prompt, temperature=0.2, max_tokens=2000)
+        return self._topic_list(response)
+
+    async def merge_topics(self, subject: str, parts: List[List[str]], pages: Optional[int] = None) -> List[str]:
+        """The final topic list of a document, from the per-part lists (one
+        list for a short document): duplicates and near-duplicates become one
+        topic, umbrella titles and crumbs are folded into real study units,
+        and the list is put in learn-this-before-that order. No fixed count:
+        `pages` only gives the model a yardstick for how big a topic is."""
+        size_hint = (
+            f"\n- Tài liệu dài khoảng {pages} trang. Thước đo cỡ (không phải số bắt buộc): một chủ đề thường "
+            f"ứng với khoảng 2-4 trang nội dung."
+            if pages else ""
+        )
+        listing = "\n\n".join(
+            (f"Phần {i}:\n" if len(parts) > 1 else "") + "\n".join(f"- {t}" for t in topics)
+            for i, topics in enumerate(parts, 1) if topics
+        )
+        prompt = f"""Môn "{subject}". Đây là các chủ đề tìm được khi đọc một tài liệu{" theo từng phần, theo thứ tự trang" if len(parts) > 1 else ""}:
+
+{listing}
+
+Biên tập thành danh sách CHỦ ĐỀ HỌC cuối cùng cho Lộ trình của tài liệu này:
+- Gộp các chủ đề trùng hoặc gần trùng ý (cùng nội dung, khác cách gọi; hoặc một cái là phần nhỏ của cái kia) thành MỘT, đặt tên thống nhất.
+- Bỏ chủ đề "bao trùm" (tên chung của cả tài liệu, phần giới thiệu tổng quan); nội dung thật của nó đã nằm trong các chủ đề khác.
+- Chủ đề quá vụn (một ví dụ, một định nghĩa lẻ) thì gộp vào chủ đề chứa nó.
+- Mỗi chủ đề cuối cùng phải đủ cho một buổi học và một bài quiz 10-20 câu. Không thêm chủ đề mới; không bỏ phần kiến thức nào.
+- Mỗi nhóm kiến thức có nội dung riêng (ví dụ từng nhóm chất, từng kỹ thuật, từng loại) giữ là một chủ đề riêng — KHÔNG dồn nhiều nhóm như vậy vào một chủ đề.{size_hint}
+- Số chủ đề là bao nhiêu thì bấy nhiêu, theo đúng nội dung — không cố cho đủ, không cố cho ít.
+- Sắp theo thứ tự nên học trước - sau (kiến thức nền trước; thường gần thứ tự trong tài liệu).
+
+Trả lời JSON: {{"topics": ["chủ đề theo thứ tự", ...]}}. Chỉ trả lời JSON."""
+        response = await self.generate(prompt, temperature=0.2, max_tokens=3000, model=settings.quality_model)
+        merged = self._topic_list(response)
+        if merged:
+            return merged
+        # Unusable reply: keep every part's topics in page order, exact duplicates removed.
+        seen, flat = set(), []
+        for topics in parts:
+            for t in topics:
+                if t.lower() not in seen:
+                    seen.add(t.lower())
+                    flat.append(t)
+        return flat
+
+    def _topic_list(self, response: str) -> List[str]:
+        parsed = self._parse_json_object(response) or {}
+        result: List[str] = []
+        seen = set()
+        for t in parsed.get("topics") or []:
+            if isinstance(t, str) and t.strip() and t.strip().lower() not in seen:
+                seen.add(t.strip().lower())
+                result.append(t.strip()[:200])
         return result
 
     async def summarize_topic(self, subject: str, topic: str, context: Optional[str] = None) -> str:
@@ -343,7 +493,7 @@ giảng cho người mới học. Mở đầu bằng 1 câu lưu ý ngắn là n
             f"BAREM: {rubric_json}\n"
             f"BÀI LÀM:\n{essay}"
         )
-        response = await self.generate(
+        response = await self._generate_or_empty(
             user_prompt,
             system_prompt=(
                 "Bạn là giáo viên chấm tự luận. Chỉ trả JSON, không giải thích: "

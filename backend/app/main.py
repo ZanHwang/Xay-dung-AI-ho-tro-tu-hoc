@@ -1,7 +1,8 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.orm import sessionmaker
+from fastapi.responses import JSONResponse
+from app.ai.errors import AIAccountError, AIUnavailableError
 from app.config import settings
 from app.database import engine, Base
 
@@ -11,14 +12,7 @@ from app.routers import (
     path, essays, classes, exams,
 )
 
-# Seed the shared question bank (idempotent - only inserts missing rows).
-def _seed_shared_bank() -> None:
-    from app.data.seed_shared import seed_shared_questions
-    SessionLocal = sessionmaker(bind=engine)
-    with SessionLocal() as session:
-        seed_shared_questions(session)
-
-# Create database tables + seed. Tolerant: a transient DB outage (e.g. flaky
+# Create database tables. Tolerant: a transient DB outage (e.g. flaky
 # DNS to the cloud DB) must not crash the process - requests that need the DB
 # will surface a clear error instead.
 #
@@ -34,7 +28,6 @@ def _startup_db_setup() -> None:
             bind=engine,
             tables=[table for table in Base.metadata.sorted_tables if not table.info.get("explicit_install")],
         )
-        _seed_shared_bank()
     except Exception as exc:  # noqa: BLE001 - startup must stay alive
         import logging
         logging.getLogger(__name__).warning(
@@ -70,6 +63,8 @@ async def _lifespan(app: FastAPI):
             "Stuck-document recovery skipped at startup: %s", exc
         )
     yield
+    from app.ai.llm import close_http_client
+    await close_http_client()
 
 
 app = FastAPI(
@@ -89,23 +84,32 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(AIAccountError)
+@app.exception_handler(AIUnavailableError)
+async def _ai_error(_request: Request, exc: Exception) -> JSONResponse:
+    """Any AI call that could not be served - out of quota, bad key, still
+    failing after retries - reaches the user as one clear sentence (503),
+    never as a made-up answer or a bare 500."""
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
 @app.get("/")
 def root():
     return {"message": "AI Tutor API", "version": "1.0.0"}
 
 
 @app.get("/health")
-async def health_check():
-    """Health check endpoint."""
-    from app.utils.health import get_health_status
-    return await get_health_status()
+def health_check():
+    """Render's liveness probe: the process answers, nothing else is touched
+    (see app/utils/health.py)."""
+    return {"status": "healthy"}
 
 
-@app.get("/health/db")
-async def health_database():
-    """Database health check."""
-    from app.utils.health import check_database
-    return await check_database()
+@app.get("/health/deep")
+async def health_deep():
+    """Database + Qdrant reachability, ok / error per part - for checking a deploy."""
+    from app.utils.health import get_deep_health
+    return await get_deep_health()
 
 
 # Include routers

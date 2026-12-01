@@ -8,17 +8,18 @@ import { Input } from "@/components/ui/input";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { searchKey, type Subject } from "@/features/subjects/types";
 import { ChatMessage } from "@/features/tutor/components/chat-message";
-import type { ConversationsController } from "../hooks/use-conversations";
+import { MAX_QUESTION_CHARS, QUESTION_TOO_LONG, type ConversationsController } from "../hooks/use-conversations";
 import { ChatImageView } from "../components/chat-image";
 import { ChatMediaControls } from "../components/chat-media-controls";
 import { validateChatAttachments } from "../services/chat-attachments";
-import { formatFileSize } from "@/features/subjects/services/document.service";
+import { formatFileSize } from "@/features/subjects/services/document-api";
 
 type Props = { subjects: Subject[]; chats: ConversationsController; isVisible: boolean; onCreateQuiz: (subjectId: string | null, conversationId: string | null) => void };
 type Editor = { id: string; title: string };
 
 export function TutorPage({ subjects, chats, onCreateQuiz, isVisible }: Props) {
   const [editor, setEditor] = useState<Editor | null>(null);
+  const [renameError, setRenameError] = useState("");
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [attachments, setAttachments] = useState<Record<string, File[]>>({});
@@ -69,6 +70,7 @@ export function TutorPage({ subjects, chats, onCreateQuiz, isVisible }: Props) {
 
   async function send(text = input) {
     if (!chats.ready || pending || (!text.trim() && !files.length)) return;
+    if (text.trim().length > MAX_QUESTION_CHARS) return; // the notice above the box says why
     const result = await chats.send(active?.id ?? null, text, subjects, files);
     if (!result) return;
     setDrafts((current) => ({ ...current, [draftKey]: "" }));
@@ -155,7 +157,7 @@ export function TutorPage({ subjects, chats, onCreateQuiz, isVisible }: Props) {
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent className="menu-panel" align="end">
-                  <DropdownMenuItem onSelect={() => setEditor({ id: active.id, title: active.title })}>
+                  <DropdownMenuItem onSelect={() => { setRenameError(""); setEditor({ id: active.id, title: active.title }); }}>
                     <Pencil /> Đổi tên cuộc hội thoại
                   </DropdownMenuItem>
                   <DropdownMenuItem variant="destructive" onSelect={() => setDeleteId(active.id)}>
@@ -180,8 +182,19 @@ export function TutorPage({ subjects, chats, onCreateQuiz, isVisible }: Props) {
               <p className="sub">Bạn muốn tìm hiểu điều gì?</p>
             )}
             {active?.messages.map((message) => <ChatMessage key={message.id} message={message} />)}
-            {pending && <p role="status" className="meta" style={{ color: "var(--accent-strong)" }}>TuHoc đang suy nghĩ...</p>}
-            {chats.errors[pendingKey] && <p role="alert" className="meta" style={{ color: "var(--error)" }}>{chats.errors[pendingKey]}</p>}
+            {pending && !chats.isStreaming(pendingKey) && (
+              <p role="status" className="meta" style={{ color: "var(--accent-strong)" }}>
+                {chats.statuses[pendingKey] || "TuHoc đang suy nghĩ..."}
+              </p>
+            )}
+            {chats.errors[pendingKey] && (
+              <div role="alert" className="meta" style={{ color: "var(--error)", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span>{chats.errors[pendingKey]}</span>
+                {active && chats.canRetry(active.id) && !pending ? (
+                  <Button size="sm" variant="outline" onClick={() => void chats.retry(active.id)}>Gửi lại</Button>
+                ) : null}
+              </div>
+            )}
             {chats.errors.cleanup && <p role="alert" className="meta" style={{ color: "var(--error)" }}>{chats.errors.cleanup}</p>}
             <div ref={bottom} />
           </div>
@@ -210,6 +223,11 @@ export function TutorPage({ subjects, chats, onCreateQuiz, isVisible }: Props) {
               </div>
             )}
             {mediaErrors[draftKey] && <p role="alert" className="meta" style={{ color: "var(--error)", marginBottom: 8 }}>{mediaErrors[draftKey]}</p>}
+            {input.trim().length > MAX_QUESTION_CHARS && (
+              <p role="alert" className="meta" style={{ color: "var(--error)", marginBottom: 8 }}>
+                {QUESTION_TOO_LONG} (hiện có {input.trim().length.toLocaleString("vi-VN")} ký tự)
+              </p>
+            )}
             {isVisible && (
               <ChatMediaControls
                 key={draftKey}
@@ -240,8 +258,14 @@ export function TutorPage({ subjects, chats, onCreateQuiz, isVisible }: Props) {
             <form className="space-y-4" onSubmit={(event) => {
               event.preventDefault();
               if (!editor.title.trim()) return;
-              chats.store.rename(editor.id, editor.title);
+              const { id, title } = editor;
+              setRenameError("");
               setEditor(null);
+              chats.rename(id, title).catch((err: unknown) => {
+                // The old title is back: reopen the dialog with the reason.
+                setEditor({ id, title });
+                setRenameError(err instanceof Error ? err.message : "Không đổi được tên.");
+              });
             }}>
               <label className="field">
                 Tên cuộc hội thoại
@@ -249,6 +273,7 @@ export function TutorPage({ subjects, chats, onCreateQuiz, isVisible }: Props) {
                   onChange={(event) => setEditor({ ...editor, title: event.target.value })}
                   placeholder="Ví dụ: Ôn tập chương 1" className="input" />
               </label>
+              {renameError ? <p role="alert" className="err">{renameError}</p> : null}
               <div className="flex justify-end gap-2">
                 <Button type="button" variant="ghost" onClick={() => setEditor(null)}>Hủy</Button>
                 <Button type="submit" disabled={!editor.title.trim()}>Lưu tên</Button>

@@ -13,27 +13,6 @@ class ReadingAskRequest(BaseModel):
     )
 
 
-class ReadingAskResponse(BaseModel):
-    answer: str
-    # RAGPipeline.extract_sources() dicts (document_name, page, figure, ...)
-    sources: List[dict]
-    figure_note: Optional[str] = None
-    # Set when the question was a "tóm tắt" request routed to the summarizer;
-    # the summary is also persisted as a `summary` annotation.
-    kind: Optional[str] = None  # "summary"
-    pages: Optional[List[int]] = None  # [from_page, to_page] when kind == "summary"
-
-
-class ReadingSummarizeRequest(BaseModel):
-    from_page: int = Field(..., ge=1)
-    to_page: int = Field(..., ge=1)
-
-
-class ReadingSummarizeResponse(BaseModel):
-    summary: str
-    pages: List[int]  # [from_page, to_page]
-
-
 class ReadingAnnotationCreate(BaseModel):
     page: Optional[int] = Field(None, ge=1)
     text: str = Field(..., min_length=1, max_length=2000)
@@ -67,15 +46,3 @@ class ReadingChatMessageResponse(BaseModel):
 
     class Config:
         from_attributes = True
-
-
-class ReadingChatAppendRequest(BaseModel):
-    """Persist one exchange: the user question + the assistant answer the
-    frontend just received. Called in pairs (or single) by the reading panel
-    after each turn so the dialogue survives refreshes."""
-    user_message: Optional[str] = None
-    assistant_message: Optional[str] = None
-    sources: Optional[List[dict]] = None
-    figure_note: Optional[str] = None
-    kind: Optional[str] = None  # "summary" when the answer was a summarize intent
-    label: Optional[str] = None

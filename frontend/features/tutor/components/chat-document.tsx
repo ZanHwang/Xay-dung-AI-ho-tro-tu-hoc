@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { Download, FileText } from "lucide-react";
 import { loadChatImage } from "../services/chat-images";
-import { formatFileSize } from "@/features/subjects/services/document.service";
+import { formatFileSize } from "@/features/subjects/services/document-api";
 import type { ChatImage } from "../types";
 
 export function ChatDocument({ document }: { document: ChatImage }) {

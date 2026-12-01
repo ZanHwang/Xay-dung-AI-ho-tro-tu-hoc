@@ -67,7 +67,9 @@ export function QuizRunner({ quiz, quizzes, initialAttemptId, onSwitchQuiz, onTa
   // without the parent having to know about it.
   const autoStartNextSwitch = useRef(false);
   const sheetRef = useRef<HTMLElement>(null);
-  const [showAllAttempts, setShowAllAttempts] = useState(false);
+  // "Xem tất cả" / "Thu gọn" as the user chose it for this quiz (another
+  // quiz starts from the default), and the attempt looked at back then.
+  const [attemptsChoice, setAttemptsChoice] = useState<{ quizId: string; attemptId: string | null; open: boolean } | null>(null);
 
   const draft = quizzes.drafts.find((item) => item.quizId === quiz.id);
   const attempt = quizzes.attempts.find((item) => item.id === attemptId && item.quizId === quiz.id);
@@ -82,13 +84,19 @@ export function QuizRunner({ quiz, quizzes, initialAttemptId, onSwitchQuiz, onTa
     perDay.set(day, (perDay.get(day) ?? 0) + 1);
   }
   const selectedIndex = pastAttempts.findIndex((item) => item.id === attemptId);
+  // Default: the short list. Picking (or opening from Sổ điểm) an attempt
+  // older than it opens the whole list so its chip stays visible; otherwise
+  // the user's own choice for this quiz holds.
+  const choice = attemptsChoice?.quizId === quiz.id ? attemptsChoice : null;
+  const olderPicked = selectedIndex >= VISIBLE_ATTEMPTS && choice?.attemptId !== attemptId;
+  const showAllAttempts = olderPicked || (choice ? choice.open : selectedIndex >= VISIBLE_ATTEMPTS);
   const shownAttempts = showAllAttempts ? pastAttempts : pastAttempts.slice(0, VISIBLE_ATTEMPTS);
 
   // The browser holds only the most recent submissions of all quizzes (see
   // use-quizzes.ts): fetch this quiz's own history so older attempts show too.
   const backendId = quiz.backendId;
   useEffect(() => {
-    if (!backendId || quizzes.isDemoMode) return;
+    if (!backendId) return;
     let disposed = false;
     quizApi.getResults(backendId, { limit: 100 })
       .then((page) => { if (!disposed) quizzes.store.mergeFromServer([], page.results); })
@@ -96,17 +104,6 @@ export function QuizRunner({ quiz, quizzes, initialAttemptId, onSwitchQuiz, onTa
     return () => { disposed = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backendId]);
-
-  // Another quiz: start with the short list again. Declared before the
-  // effect below, which runs after it and may open the list right back up.
-  useEffect(() => {
-    setShowAllAttempts(false);
-  }, [quiz.id]);
-
-  // An older attempt being looked at (e.g. opened from Sổ điểm) stays visible.
-  useEffect(() => {
-    if (selectedIndex >= VISIBLE_ATTEMPTS) setShowAllAttempts(true);
-  }, [selectedIndex]);
 
   function start() {
     quizzes.store.start(quiz.id);
@@ -235,7 +232,7 @@ export function QuizRunner({ quiz, quizzes, initialAttemptId, onSwitchQuiz, onTa
             );
           })}
           {pastAttempts.length > VISIBLE_ATTEMPTS ? (
-            <button type="button" className="link-btn" aria-expanded={showAllAttempts} onClick={() => setShowAllAttempts((value) => !value)}>
+            <button type="button" className="link-btn" aria-expanded={showAllAttempts} onClick={() => setAttemptsChoice({ quizId: quiz.id, attemptId, open: !showAllAttempts })}>
               {showAllAttempts ? "Thu gọn" : `Xem tất cả ${pastAttempts.length} lần`}
             </button>
           ) : null}

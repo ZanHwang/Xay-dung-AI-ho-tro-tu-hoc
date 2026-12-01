@@ -14,17 +14,6 @@ class QuizRename(BaseModel):
     title: str = Field(..., min_length=1, max_length=255)
 
 
-class QuizCreate(BaseModel):
-    subject_id: UUID
-    document_id: Optional[UUID] = None
-    # BƯỚC 6: "quiz từ file" - generate questions from these documents via RAG.
-    # When set, takes priority over document_id; use all ready subject docs
-    # for a whole-subject quiz, or a single id for one specific file.
-    document_ids: Optional[List[UUID]] = None
-    num_questions: int = Field(default=10, ge=1, le=50)
-    difficulty: QuizDifficulty = QuizDifficulty.MEDIUM
-
-
 class QuizQuestionBase(BaseModel):
     question_text: str
     options: List[str]
@@ -81,6 +70,10 @@ class QuizListResponse(BaseModel):
 class QuizWithQuestionsListResponse(BaseModel):
     total: int
     quizzes: List[QuizWithQuestionsResponse]
+    # With `since`: every quiz id the user still has (to drop deleted ones
+    # from the browser) and the server time to send as the next `since`.
+    quiz_ids: Optional[List[UUID]] = None
+    synced_at: Optional[datetime] = None
 
 
 class QuizAnswer(BaseModel):
@@ -128,6 +121,7 @@ class QuizResultResponse(BaseModel):
 class QuizResultListResponse(BaseModel):
     total: int
     results: List[QuizResultResponse]
+    synced_at: Optional[datetime] = None
 
 
 class QuizGenerateResponse(BaseModel):
@@ -149,8 +143,3 @@ class QuizCreateNext(BaseModel):
     # chip group (see quiz-create-dialog.tsx) - narrows RAG context to that
     # document and records Quiz.document_id so Lộ trình can track progress.
     document_id: Optional[UUID] = None
-
-
-class SuggestedTopicsResponse(BaseModel):
-    subject_id: UUID
-    topics: List[str] = []

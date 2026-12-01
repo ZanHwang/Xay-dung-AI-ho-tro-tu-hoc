@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import or_
 from starlette.concurrency import run_in_threadpool
 from app.config import settings
-from app.models import Document, Subject, DocumentStatus
+from app.models import Document, Subject, DocumentStatus, TopicLesson
 from app.schemas.document import DocumentUpdate
 from fastapi import HTTPException, status, UploadFile
 from app.services.storage import storage, document_key, document_prefix, figure_key, run_cache_key
@@ -295,7 +295,7 @@ class DocumentService:
             if not subject:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Subject not found"
+                    detail="Không tìm thấy môn học."
                 )
 
         # Shared storage (R2, or the local folder before R2 is configured);
@@ -612,7 +612,7 @@ class DocumentService:
         if not document:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Document not found"
+                detail="Không tìm thấy tài liệu."
             )
 
         # Verify subject ownership if changing
@@ -625,7 +625,7 @@ class DocumentService:
             if not subject:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Subject not found"
+                    detail="Không tìm thấy môn học."
                 )
             document.subject_id = data.subject_id
 
@@ -639,7 +639,7 @@ class DocumentService:
         if not document:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Document not found"
+                detail="Không tìm thấy tài liệu."
             )
 
         await self.purge_storage(document)
@@ -666,7 +666,7 @@ class DocumentService:
         if not document:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Document not found"
+                detail="Không tìm thấy tài liệu."
             )
 
         return {
@@ -691,7 +691,7 @@ class DocumentService:
         if not document:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Document not found"
+                detail="Không tìm thấy tài liệu."
             )
         if document_id in _processing_document_ids or (
             document.status not in _FINISHED and not _silent_too_long(document.updated_at)
@@ -703,6 +703,9 @@ class DocumentService:
 
         document.status = DocumentStatus.UPLOADED
         document.error_message = None
+        # Its "Học" lessons were written from the old content: written again
+        # from the new one the next time each is opened.
+        self.db.query(TopicLesson).filter(TopicLesson.document_id == document_id).delete(synchronize_session=False)
         self.db.commit()
         self.db.refresh(document)
 

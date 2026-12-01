@@ -1,18 +1,19 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
+from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 from app.database import get_db
 from app.schemas.quiz import (
-    QuizCreate, QuizRename, QuizResponse, QuizWithQuestionsResponse, QuizListResponse,
+    QuizRename, QuizResponse, QuizWithQuestionsResponse, QuizListResponse,
     QuizWithQuestionsListResponse,
     QuizSubmit, QuizResultResponse, QuizResultListResponse, QuizQuestionResponse,
-    QuizCreateNext, SuggestedTopicsResponse
+    QuizCreateNext,
 )
 from app.services.quiz_service import QuizService
 from app.utils.security import get_current_user
-from app.models import User, Review
+from app.models import Quiz, User, Review
 import json
 
 router = APIRouter()
@@ -40,7 +41,28 @@ def _quiz_to_response(quiz, questions: Optional[list] = None) -> dict:
     }
 
 
-def _quiz_with_questions_response(quiz, db: Optional[Session] = None, questions: Optional[list] = None) -> dict:
+def _naive_utc(moment: Optional[datetime]) -> Optional[datetime]:
+    """A `since` from the browser may carry a zone ("...Z"); the database
+    stores naive UTC."""
+    if moment is None or moment.tzinfo is None:
+        return moment
+    return moment.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _last_correct(db: Session, user_id, question_ids) -> dict:
+    """question_id -> its latest spaced-repetition outcome, for many
+    questions in ONE query."""
+    if not question_ids:
+        return {}
+    rows = db.query(Review.question_id, Review.last_correct).filter(
+        Review.user_id == user_id, Review.question_id.in_(list(question_ids)),
+    ).all()
+    return {question_id: last_correct for question_id, last_correct in rows}
+
+
+def _quiz_with_questions_response(
+    quiz, db: Optional[Session] = None, questions: Optional[list] = None, last_correct: Optional[dict] = None,
+) -> dict:
     """Convert quiz model to response with questions (or just the given
     `questions` subset - due/wrong-only views never mutate quiz.questions
     itself, see QuizService.get_due_questions/get_wrong_questions). When `db`
@@ -49,10 +71,9 @@ def _quiz_with_questions_response(quiz, db: Optional[Session] = None, questions:
     đúng" while taking a due-questions session."""
     items = quiz.questions if questions is None else questions
     response = _quiz_to_response(quiz, items)
-    last_correct_by_id = {}
-    if db is not None and items:
-        rows = db.query(Review).filter(Review.question_id.in_([q.id for q in items])).all()
-        last_correct_by_id = {row.question_id: row.last_correct for row in rows}
+    last_correct_by_id = last_correct if last_correct is not None else (
+        _last_correct(db, quiz.user_id, [q.id for q in items]) if db is not None and items else {}
+    )
     response["questions"] = [
         {
             "id": q.id,
@@ -119,33 +140,33 @@ async def get_quizzes(
 async def get_quizzes_full(
     limit: int = Query(200, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    since: Optional[datetime] = Query(None, description="Only quizzes created after this (server time)"),
     current_user: User = Depends(get_current_user),
     service: QuizService = Depends(get_quiz_service)
 ):
     """
-    Every quiz of the user, with its questions - used by the frontend to
-    rebuild full quiz history (including retaking) on a device/browser that
-    doesn't have it in localStorage yet. Must be registered before
-    `/{quiz_id}` so "full" isn't parsed as a quiz id.
+    The user's quizzes with their questions - the frontend rebuilds quiz
+    history (including retaking) from it. With `since` (the `synced_at` of
+    the previous call), only the quizzes created after it, plus `quiz_ids`:
+    every quiz the user still has, so the browser drops deleted ones. Must be
+    registered before `/{quiz_id}` so "full" isn't parsed as a quiz id.
     """
-    quizzes, total = service.get_quizzes_by_user(current_user.id, None, limit, offset)
+    synced_at = datetime.utcnow()
+    # Questions come with the quizzes (selectinload) and the review outcomes
+    # in one query for all of them: a few round trips whatever the count.
+    quizzes, total = service.get_quizzes_by_user(
+        current_user.id, None, limit, offset, with_questions=True, since=_naive_utc(since),
+    )
+    last_correct = _last_correct(service.db, current_user.id, [q.id for quiz in quizzes for q in quiz.questions])
+    quiz_ids = None
+    if since is not None:
+        quiz_ids = [row[0] for row in service.db.query(Quiz.id).filter(Quiz.user_id == current_user.id)]
     return QuizWithQuestionsListResponse(
         total=total,
-        quizzes=[_quiz_with_questions_response(q, service.db) for q in quizzes]
+        quizzes=[_quiz_with_questions_response(q, last_correct=last_correct) for q in quizzes],
+        quiz_ids=quiz_ids,
+        synced_at=synced_at,
     )
-
-
-@router.post("/", response_model=QuizWithQuestionsResponse, status_code=status.HTTP_201_CREATED)
-async def create_quiz(
-    data: QuizCreate,
-    current_user: User = Depends(get_current_user),
-    service: QuizService = Depends(get_quiz_service)
-):
-    """
-    Create a new quiz with AI-generated questions.
-    """
-    quiz = await service.create_quiz(current_user.id, data)
-    return _quiz_with_questions_response(quiz, service.db)
 
 
 @router.get("/{quiz_id}", response_model=QuizWithQuestionsResponse)
@@ -162,7 +183,7 @@ async def get_quiz(
     if not quiz:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Quiz not found"
+            detail="Không tìm thấy bài quiz."
         )
     return _quiz_with_questions_response(quiz, service.db)
 
@@ -180,7 +201,7 @@ async def delete_quiz(
     if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Quiz not found"
+            detail="Không tìm thấy bài quiz."
         )
 
 
@@ -200,7 +221,7 @@ async def rename_quiz(
     if not quiz:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Quiz not found"
+            detail="Không tìm thấy bài quiz."
         )
     return _quiz_with_questions_response(quiz, service.db)
 
@@ -223,21 +244,25 @@ async def submit_quiz(
 async def get_quiz_history(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    since: Optional[datetime] = Query(None, description="Only results after this (server time)"),
     current_user: User = Depends(get_current_user),
     service: QuizService = Depends(get_quiz_service)
 ):
     """
-    Get quiz history for the current user.
+    Get quiz history for the current user (`since`: only the results after
+    it - the `synced_at` of the previous call).
 
     Must be registered before `/{quiz_id}/results` so "history" isn't parsed
     as a quiz id (same reasoning as `/full` above).
     """
+    synced_at = datetime.utcnow()
     results, total = service.get_quiz_results_by_user(
-        current_user.id, None, limit, offset
+        current_user.id, None, limit, offset, since=_naive_utc(since),
     )
     return QuizResultListResponse(
         total=total,
-        results=[_result_to_response(r) for r in results]
+        results=[_result_to_response(r) for r in results],
+        synced_at=synced_at,
     )
 
 
@@ -257,7 +282,7 @@ async def get_quiz_results(
     if not quiz:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Quiz not found"
+            detail="Không tìm thấy bài quiz."
         )
 
     results, total = service.get_quiz_results_by_user(
@@ -267,31 +292,6 @@ async def get_quiz_results(
         total=total,
         results=[_result_to_response(r) for r in results]
     )
-
-
-@router.get("/suggested-topics/", response_model=SuggestedTopicsResponse)
-async def get_suggested_topics(
-    subject_id: UUID,
-    current_user: User = Depends(get_current_user),
-    service: QuizService = Depends(get_quiz_service),
-):
-    """AI-detect the main topics covered by a subject's READY documents."""
-    topics = await service.suggest_topics_for_subject(current_user.id, subject_id)
-    return SuggestedTopicsResponse(subject_id=subject_id, topics=topics)
-
-
-@router.get("/known-topics/", response_model=SuggestedTopicsResponse)
-async def get_known_topics(
-    subject_id: UUID,
-    current_user: User = Depends(get_current_user),
-    service: QuizService = Depends(get_quiz_service),
-):
-    """Custom topics ("Chủ đề khác…") proven valid before - at least one
-    AI-verified question already exists for them in this subject's shared
-    bank. Offered as quick picks for the next "Tạo Quiz", independent of Lộ
-    trình (per-document topics)."""
-    topics = service.get_known_topics(subject_id, current_user.id)
-    return SuggestedTopicsResponse(subject_id=subject_id, topics=topics)
 
 
 @router.post("/create-next", response_model=QuizWithQuestionsResponse, status_code=status.HTTP_201_CREATED)

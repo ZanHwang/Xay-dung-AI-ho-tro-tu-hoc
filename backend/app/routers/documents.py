@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from app.services.storage import storage
 from app.ai.figures import load_figure
 from app.ai.document_processor import render_page_png
-from app.services.quiz_service import start_topic_backfill
+from app.services.quiz_service import retry_topics, start_topic_backfill
 from app.utils.background import spawn
 from app.models.document import DocumentStatus
 from app.utils.security import get_current_user
@@ -86,7 +86,7 @@ async def upload_document(
     if not file.filename:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No file provided"
+            detail="Chưa chọn tệp."
         )
 
     document = await service.upload_document(current_user.id, file, subject_id)
@@ -112,7 +112,7 @@ async def get_document(
     if not document:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Document not found"
+            detail="Không tìm thấy tài liệu."
         )
     return document
 
@@ -131,13 +131,13 @@ async def download_document(
     if not document:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Document not found"
+            detail="Không tìm thấy tài liệu."
         )
     data = await storage.try_get(document.file_path)
     if data is None:
         raise HTTPException(
             status_code=status.HTTP_410_GONE,
-            detail="File is no longer available on the server."
+            detail="Tệp không còn trên máy chủ."
         )
     return Response(
         content=data,
@@ -163,11 +163,11 @@ async def get_document_figure(
     document = service.get_document_by_id(document_id, current_user.id)
     if not document:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Document not found"
+            status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tài liệu."
         )
     data = await load_figure(current_user.id, document_id, filename)
     if data is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Figure not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy hình.")
     media_type = "image/jpeg" if filename.lower().endswith((".jpg", ".jpeg")) else "image/png"
     return Response(content=data, media_type=media_type)
 
@@ -189,12 +189,12 @@ async def get_document_page_image(
     """
     document = service.get_document_by_id(document_id, current_user.id)
     if not document:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tài liệu.")
     data = await storage.try_get(document.file_path) if page_no >= 1 else None
     # page_no is 1-based; 0/negative would index from the end (doc[-1]).
     png = await run_in_threadpool(render_page_png, data, page_no) if data else None
     if not png:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Page not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy trang.")
     return Response(content=png, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
 
@@ -237,4 +237,29 @@ async def reprocess_document(
     """
     document = service.reprocess_document(document_id, current_user.id)
     spawn(service.process_document(document.id, current_user.id))
+    return document
+
+
+@router.post("/{document_id}/topics/retry", response_model=DocumentResponse)
+async def retry_document_topics(
+    document_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    service: DocumentService = Depends(get_document_service),
+):
+    """Look for this document's Lộ trình topics again ("Tìm lại chủ đề"),
+    after the AI failed or found none - without processing the file again.
+    Runs in the background; the document reports topics_status "pending"
+    until it is done."""
+    document = service.get_document_by_id(document_id, current_user.id)
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tài liệu.")
+    if document.status != DocumentStatus.READY:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Tài liệu chưa xử lý xong.")
+    if document.topics:
+        return document  # it has topics already
+    if document.topics_json is not None:  # "[]": the AI found none last time
+        document.topics_json = None
+        db.commit()
+    retry_topics(document, current_user.id)
     return document

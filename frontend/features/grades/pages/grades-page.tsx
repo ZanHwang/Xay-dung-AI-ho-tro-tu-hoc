@@ -24,37 +24,53 @@ export function GradesPage({ subjects, quizzes, onViewQuiz, onBack }: Props) {
   const [subjectId, setSubjectId] = useState("");
   const [rows, setRows] = useState<ResultRow[]>([]);
   const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
+  // The filter whose first page is shown (loading until it is the current
+  // one), and a "Tải thêm" / "Thử lại" in progress.
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loading = loadingMore || loadedFor !== subjectId;
   const [error, setError] = useState("");
   const opener = useOpenResult(quizzes, onViewQuiz);
   // Only the latest request may fill the list (the filter can change while a page loads).
   const latest = useRef(0);
 
-  const load = useCallback(async (offset: number) => {
+  // Fetch one page; state changes only once it has answered (in the
+  // callbacks, never synchronously - the effect below starts it).
+  const fetchPage = useCallback((offset: number) => {
     const request = ++latest.current;
-    setLoading(true);
-    setError("");
-    try {
-      const page = await gradesApi.results({ subjectId: subjectId || undefined, limit: PAGE, offset });
-      if (request !== latest.current) return;
-      setTotal(page.total);
-      setRows((current) => {
-        const kept = offset === 0 ? [] : current;
-        const known = new Set(kept.map((row) => row.id));
-        return [...kept, ...page.results.filter((row) => !known.has(row.id))];
+    const mine = () => request === latest.current;
+    return gradesApi.results({ subjectId: subjectId || undefined, limit: PAGE, offset })
+      .then((page) => {
+        if (!mine()) return;
+        setTotal(page.total);
+        setRows((current) => {
+          const kept = offset === 0 ? [] : current;
+          const known = new Set(kept.map((row) => row.id));
+          return [...kept, ...page.results.filter((row) => !known.has(row.id))];
+        });
+        setError("");
+      }, () => {
+        if (mine()) setError("Không tải được sổ điểm.");
+      })
+      .finally(() => {
+        if (!mine()) return;
+        setLoadedFor(subjectId);
+        setLoadingMore(false);
       });
-    } catch {
-      if (request === latest.current) setError("Không tải được sổ điểm.");
-    } finally {
-      if (request === latest.current) setLoading(false);
-    }
   }, [subjectId]);
 
   useEffect(() => {
     // Filter changed: start again from the newest. The list is replaced when
     // the first page arrives, so nothing from the old filter lingers.
-    void load(0);
-  }, [load]);
+    void fetchPage(0);
+  }, [fetchPage]);
+
+  /** "Tải thêm" / "Thử lại". */
+  const load = (offset: number) => {
+    setLoadingMore(true);
+    setError("");
+    void fetchPage(offset);
+  };
 
   const subjectOf = (row: ResultRow) =>
     subjects.find((subject) => subject.id === (row.subject_id ?? quizzes.quizzes.find((quiz) => quiz.backendId === row.quiz_id)?.subjectId));
@@ -86,7 +102,7 @@ export function GradesPage({ subjects, quizzes, onViewQuiz, onBack }: Props) {
       {error || opener.error ? (
         <div role="alert" className="error-box mb-4 flex items-center justify-between gap-4">
           <p className="flex-1">{error || opener.error}</p>
-          {error ? <button type="button" className="btn btn-sm btn-danger" onClick={() => void load(rows.length)}>Thử lại</button> : null}
+          {error ? <button type="button" className="btn btn-sm btn-danger" onClick={() => load(rows.length)}>Thử lại</button> : null}
         </div>
       ) : null}
 
@@ -113,7 +129,7 @@ export function GradesPage({ subjects, quizzes, onViewQuiz, onBack }: Props) {
       )}
 
       {left > 0 && rows.length > 0 ? (
-        <button type="button" className="btn btn-outline mt-4" disabled={loading} onClick={() => void load(rows.length)}>
+        <button type="button" className="btn btn-outline mt-4" disabled={loading} onClick={() => load(rows.length)}>
           {loading ? "Đang tải…" : `Tải thêm (còn ${left})`}
         </button>
       ) : null}

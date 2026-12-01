@@ -1,4 +1,5 @@
 import { httpClient } from "@/services/http-client";
+import { serverIso } from "@/lib/server-time";
 import {
   type Quiz,
   type QuizQuestion,
@@ -10,7 +11,6 @@ import {
   type QuizSubmit,
   type QuizResultResponse,
   type QuizResultListResponse,
-  type QuizCreateRequest,
 } from "../types";
 
 // =============================================================================
@@ -93,11 +93,17 @@ export const quizApi = {
    * returns a lightweight summary with no questions. Used to rebuild full
    * quiz history on a device/browser that doesn't have it locally yet.
    */
-  async listFull(): Promise<{ total: number; quizzes: Quiz[] }> {
-    const response: { total: number; quizzes: ApiQuizWithQuestions[] } = await httpClient.get("/quizzes/full?limit=200");
+  async listFull(since?: string): Promise<{ total: number; quizzes: Quiz[]; quizIds: string[] | null; syncedAt: string | null }> {
+    // With `since` (server time): only the quizzes created after it, plus
+    // every quiz id the account still has.
+    const query = since ? `&since=${encodeURIComponent(since)}` : "";
+    const response: { total: number; quizzes: ApiQuizWithQuestions[]; quiz_ids?: string[] | null; synced_at?: string | null } =
+      await httpClient.get(`/quizzes/full?limit=200${query}`);
     return {
       total: response.total,
       quizzes: response.quizzes.map((q) => mapQuiz(q, q.questions.map(mapQuizQuestion))),
+      quizIds: response.quiz_ids ?? null,
+      syncedAt: response.synced_at ? serverIso(response.synced_at) : null,
     };
   },
 
@@ -106,22 +112,6 @@ export const quizApi = {
    */
   async get(id: string): Promise<Quiz> {
     const api: ApiQuizWithQuestions = await httpClient.get(`/quizzes/${id}`);
-    return mapQuiz(api, api.questions.map(mapQuizQuestion));
-  },
-
-  /**
-   * Create a new quiz (AI-generated questions)
-   */
-  async create(data: QuizCreateRequest): Promise<Quiz> {
-    const payload = {
-      subject_id: data.subject_id,
-      document_id: data.document_id ?? null,
-      document_ids: data.document_ids ?? null,
-      num_questions: data.num_questions ?? 10,
-      difficulty: data.difficulty ?? "medium",
-    };
-
-    const api: ApiQuizWithQuestions = await httpClient.post("/quizzes/", payload);
     return mapQuiz(api, api.questions.map(mapQuizQuestion));
   },
 
@@ -184,7 +174,7 @@ export const quizApi = {
    */
   async getResults(
     quizId?: string,
-    params?: { limit?: number; offset?: number }
+    params?: { limit?: number; offset?: number; since?: string }
   ): Promise<{ total: number; results: QuizResultResponse[] }> {
     let url: string;
 
@@ -197,6 +187,7 @@ export const quizApi = {
     const searchParams = new URLSearchParams();
     if (params?.limit) searchParams.set("limit", params.limit.toString());
     if (params?.offset) searchParams.set("offset", params.offset.toString());
+    if (params?.since) searchParams.set("since", params.since);
 
     const query = searchParams.toString();
     if (query) url += `?${query}`;
@@ -229,30 +220,6 @@ export const quizApi = {
     };
     const api: ApiQuizWithQuestions = await httpClient.post("/quizzes/create-next", payload);
     return mapQuiz(api, api.questions.map(mapQuizQuestion));
-  },
-
-  /**
-   * AI-suggested topics for a subject, derived from its READY documents.
-   */
-  async getSuggestedTopics(subjectId: string): Promise<string[]> {
-    const response: { subject_id: string; topics: string[] } = await httpClient.get(
-      `/quizzes/suggested-topics/?subject_id=${encodeURIComponent(subjectId)}`
-    );
-    return response.topics ?? [];
-  },
-
-  /**
-   * Custom topics ("Chủ đề khác…") proven valid before - at least one
-   * AI-verified question already exists for them in this subject's shared
-   * bank (shared by subject NAME across users, same as the rest of the
-   * bank). Independent of Lộ trình, which needs topics tied to one specific
-   * document - this list is subject-wide and not tied to any document.
-   */
-  async getKnownTopics(subjectId: string): Promise<string[]> {
-    const response: { subject_id: string; topics: string[] } = await httpClient.get(
-      `/quizzes/known-topics/?subject_id=${encodeURIComponent(subjectId)}`
-    );
-    return response.topics ?? [];
   },
 
   /**
@@ -297,62 +264,3 @@ export const quizApi = {
     return mapQuiz(api, api.questions.map(mapQuizQuestion));
   },
 };
-
-// =============================================================================
-// Demo/Mock Data (for development without backend)
-// =============================================================================
-
-const DEMO_QUESTIONS: QuizQuestion[] = [
-  {
-    id: "q1",
-    topic: "Giải tích",
-    difficulty: "easy",
-    prompt: "Đạo hàm của f(x) = x² + 2x + 1 là gì?",
-    options: ["2x + 2", "x² + 2", "2x + 1", "x + 2"],
-    correctIndex: 0,
-    explanation: "Sử dụng quy tắc đạo hàm: d(x²)/dx = 2x, d(2x)/dx = 2, d(1)/dx = 0",
-  },
-  {
-    id: "q2",
-    topic: "Giải tích",
-    difficulty: "medium",
-    prompt: "Tích phân ∫2x dx bằng?",
-    options: ["x² + C", "2x² + C", "x + C", "2 + C"],
-    correctIndex: 0,
-    explanation: "∫2x dx = 2∫x dx = 2(x²/2) + C = x² + C",
-  },
-  {
-    id: "q3",
-    topic: "Giải tích",
-    difficulty: "hard",
-    prompt: "Giới hạn lim(x→0) sin(x)/x = ?",
-    options: ["0", "1", "∞", "Không tồn tại"],
-    correctIndex: 1,
-    explanation: "Đây là giới hạn cơ bản, sử dụng quy tắc L'Hôpital hoặc định nghĩa Squeeze",
-  },
-];
-
-const DEMO_QUIZ: Quiz = {
-  id: "quiz-demo-1",
-  subjectId: "demo-1",
-  title: "Kiểm tra Giải tích - Đạo hàm",
-  difficulty: "medium",
-  createdAt: new Date().toISOString(),
-  totalQuestions: 3,
-  questions: DEMO_QUESTIONS,
-  source: "sample",
-};
-
-/**
- * Get demo quiz (for development/fallback)
- */
-export function getDemoQuiz(): Quiz {
-  return DEMO_QUIZ;
-}
-
-/**
- * Get demo questions (for development/fallback)
- */
-export function getDemoQuestions(): QuizQuestion[] {
-  return DEMO_QUESTIONS;
-}

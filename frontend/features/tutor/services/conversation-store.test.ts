@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createConversationStore, CONVERSATIONS_STORAGE_KEY } from "./conversation-store";
+import { clearSavedConversations, createConversationStore, CONVERSATIONS_STORAGE_KEY, persistedConversations } from "./conversation-store";
 
 function setup() {
   const data = new Map<string, string>();
@@ -160,4 +160,32 @@ test("empty names cannot create or rename a chat", () => {
   const id = store.create("A", null)!;
   store.rename(id, " ");
   assert.equal(store.getSnapshot().conversations[0].title, "A");
+});
+
+test("only the 20 most recently updated conversations keep their messages in the browser", () => {
+  const { store, storage } = setup();
+  for (let n = 0; n < 25; n++) store.create(`Chat ${n}`, null, "general", { ...message, id: `m${n}` }, false);
+  const saved = JSON.parse(storage.getItem(CONVERSATIONS_STORAGE_KEY) as string) as { conversations: { title: string; messages: unknown[]; messageCount?: number }[] };
+  assert.equal(saved.conversations.length, 25);
+  const withMessages = saved.conversations.filter((c) => c.messages.length > 0);
+  assert.equal(withMessages.length, 20);
+  const emptied = saved.conversations.filter((c) => c.messages.length === 0);
+  assert.ok(emptied.every((c) => c.messageCount === 1), "the count stays, so opening it loads the messages");
+  // this page still holds every message
+  assert.ok(store.getSnapshot().conversations.every((c) => c.messages.length === 1));
+});
+
+test("the open conversation keeps its messages even when older", () => {
+  const conversations = Array.from({ length: 3 }, (_, n) => ({
+    id: `c${n}`, title: `C${n}`, subjectId: null, createdAt: `2026-11-0${n + 1}T00:00:00.000Z`, updatedAt: `2026-11-0${n + 1}T00:00:00.000Z`,
+    messages: [{ ...message, id: `m${n}` }],
+  }));
+  const kept = persistedConversations(conversations, "c0", 1);
+  assert.deepEqual(kept.map((c) => c.messages.length), [1, 0, 1]);
+});
+
+test("signing out removes the account's saved conversations", () => {
+  const data = new Map<string, string>([[`${CONVERSATIONS_STORAGE_KEY}:u1`, "{}"], [CONVERSATIONS_STORAGE_KEY, "{}"], ["other", "x"]]);
+  clearSavedConversations({ removeItem: (key: string) => void data.delete(key) }, "u1");
+  assert.deepEqual([...data.keys()], ["other"]);
 });

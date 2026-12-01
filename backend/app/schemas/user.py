@@ -1,12 +1,22 @@
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from typing import Optional
 from uuid import UUID
 from datetime import datetime
 
 
+def normalize_email(email: str) -> str:
+    """One spelling per address: `A@Gmail.com ` signs in to `a@gmail.com`."""
+    return (email or "").strip().lower()
+
+
 class UserBase(BaseModel):
     email: EmailStr
     full_name: str = Field(..., min_length=1, max_length=255)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _normalize_email(cls, value):
+        return normalize_email(value) if isinstance(value, str) else value
 
 
 class UserCreate(UserBase):
@@ -20,11 +30,6 @@ class UserCreate(UserBase):
         if self.password != self.confirm_password:
             raise ValueError("Passwords do not match")
         return self
-
-
-class UserLogin(BaseModel):
-    email: EmailStr
-    password: str
 
 
 class UserResponse(BaseModel):
@@ -48,19 +53,6 @@ class Token(BaseModel):
     token_type: str = "bearer"
 
 
-class TokenData(BaseModel):
-    user_id: Optional[str] = None
-
-
 class PasswordChange(BaseModel):
     old_password: str
-    new_password: str = Field(..., min_length=6, max_length=100)
-
-
-class PasswordReset(BaseModel):
-    email: EmailStr
-
-
-class PasswordResetConfirm(BaseModel):
-    token: str
     new_password: str = Field(..., min_length=6, max_length=100)

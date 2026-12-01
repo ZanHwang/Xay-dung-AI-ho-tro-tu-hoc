@@ -13,15 +13,15 @@ const source = readFileSync(new URL("./exam-result.tsx", import.meta.url), "utf8
 const compiled = ts.transpileModule(source, {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const module = { exports: {} };
+const loaded = { exports: {} };
 function localRequire(name) {
   if (name === "lucide-react") return { CheckCircle2: () => null, ScanText: () => null };
   if (name.includes("markdown-content")) return { MarkdownContent: ({ children }) => React.createElement("div", null, children) };
   if (name === "./exam-files") return { ExamOriginals: () => null, fileRoles: {} };
   return require(name);
 }
-new Function("require", "module", "exports", compiled)(localRequire, module, module.exports);
-const { ExamResult } = module.exports;
+new Function("require", "module", "exports", compiled)(localRequire, loaded, loaded.exports);
+const { ExamResult } = loaded.exports;
 
 function result(kind = "written", points = "3") {
   const options = kind === "multiple_choice" ? { A: "Đúng", B: "Sai" } : {};

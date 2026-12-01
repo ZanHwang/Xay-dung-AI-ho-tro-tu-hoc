@@ -2,7 +2,8 @@ from fastapi import APIRouter, Depends, File, HTTPException, status, Query, Resp
 from sqlalchemy.orm import Session
 from typing import Optional
 from uuid import UUID
-from app.database import get_db
+from app.ai.orchestrator import ai_orchestrator
+from app.database import get_db, get_session_factory
 from app.schemas.conversation import (
     ConversationCreate, ConversationUpdate, ConversationResponse,
     ConversationListResponse, MessageResponse, MessageListResponse,
@@ -11,7 +12,10 @@ from app.schemas.conversation import (
 from app.services.conversation_service import ConversationService
 from app.services.chat_service import ChatService
 from app.services.chat_attachment_service import ChatAttachmentService
+from app.services.document_service import DocumentService
+from app.utils.background import spawn
 from app.utils.security import get_current_user
+from app.utils.sse import stream_events
 from app.models import User
 
 router = APIRouter()
@@ -76,7 +80,7 @@ def get_conversation(
     if not conversation:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Conversation not found"
+            detail="Không tìm thấy cuộc trò chuyện."
         )
     return service.get_conversation_with_last_message(conversation)
 
@@ -120,7 +124,16 @@ async def upload_attachment(
     """Store an image/PDF for an upcoming chat message (shared storage, so the
     conversation shows it on every device). Send its id in ChatRequest.attachment_ids."""
     attachment = await attachments.upload(current_user.id, file)
-    return ChatAttachmentResponse(id=attachment.id, name=attachment.name, type=attachment.media_type, size=attachment.size)
+    document_status = None
+    if attachment.media_type == "application/pdf":
+        # Read it right away (same pipeline as subject documents), while the
+        # user is still typing; the app waits for "ready" before sending.
+        spawn(DocumentService(None).process_document(attachment.id, current_user.id))
+        document_status = "uploaded"
+    return ChatAttachmentResponse(
+        id=attachment.id, name=attachment.name, type=attachment.media_type, size=attachment.size,
+        document_status=document_status,
+    )
 
 
 @router.get("/attachments/{attachment_id}")
@@ -181,3 +194,52 @@ async def chat(
         sources=sources,
         new_conversation=new_conversation
     )
+
+
+@router.post("/chat/stream")
+async def chat_stream(
+    request: ChatRequest,
+    current_user: User = Depends(get_current_user),
+    session_factory=Depends(get_session_factory),
+):
+    """Send a message; the answer comes back piece by piece (server-sent
+    events): `start` {conversation_id, user_message_id, new_conversation,
+    title} once the question is saved, `status` {text} while images /
+    figures are read, `delta` {text} for each piece of the answer, then
+    `done` {message, sources, grounded} after the answer is saved - or
+    `error` {message} (nothing saved for the answer; send again with
+    retry_message_id)."""
+    user_id = current_user.id
+
+    async def work(emit) -> None:
+        # Its own DB session: the request's one is closed before a streamed
+        # body runs.
+        db = session_factory()
+        try:
+            service = ChatService(db)
+            turn = await service.open_turn(user_id, request)
+            await emit("start", {
+                "conversation_id": turn.conversation.id,
+                "user_message_id": turn.user_message.id,
+                "new_conversation": turn.new_conversation,
+                "title": turn.conversation.title,
+            })
+
+            async def on_status(text: str) -> None:
+                await emit("status", {"text": text})
+
+            prepared = await service.prepare_turn(turn, user_id, request, on_status=on_status)
+            pieces = []
+            async for piece in ai_orchestrator.answer_stream(prepared):
+                pieces.append(piece)
+                await emit("delta", {"text": piece})
+            message = await service.finish_turn(turn, user_id, "".join(pieces))
+            await emit("done", {
+                "message": MessageResponse.model_validate(message).model_dump(mode="json"),
+                "sources": prepared.sources or [],
+                "grounded": prepared.mode == "rag",
+            })
+        finally:
+            db.close()
+
+    return stream_events(work)

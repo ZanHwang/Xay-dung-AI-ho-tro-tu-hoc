@@ -36,8 +36,8 @@ function mapApiSubject(api: ApiSubject): Subject {
     // UI computed fields
     shortName: createShortName(api.name),
     // "Chủ đề" (Topic/Progress) was removed — there's no real source for
-    // these anymore; kept at 0 since other Subject consumers (mocks,
-    // localStorage demo subjects) still expect the fields to exist.
+    // these anymore; kept at 0 since other Subject consumers (test mocks)
+    // still expect the fields to exist.
     progress: 0,
     lessons: 0,
     lastStudied: api.stats?.last_activity
@@ -121,75 +121,4 @@ export const subjectApi = {
   async getStats(id: string): Promise<SubjectStats> {
     return httpClient.get(`/subjects/${id}/stats`);
   },
-
-  /**
-   * Subject names that already exist (across every user) - lets someone
-   * naming a new subject reuse an existing name instead of a slightly
-   * different spelling, so they land on the SAME shared question bank (two
-   * subjects named differently enough end up as two separate pools - see
-   * backend subject_key_for). `query` filters (contains, case-insensitive).
-   */
-  async getKnownNames(query?: string): Promise<string[]> {
-    const qs = query?.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
-    const response: { names: string[] } = await httpClient.get(`/subjects/known-names/${qs}`);
-    return response.names ?? [];
-  },
 };
-
-// =============================================================================
-// Demo/Mock Data (for development without backend)
-// =============================================================================
-
-import type { SubjectAccent } from "../types";
-
-const DEMO_SUBJECTS: Subject[] = [
-  {
-    id: "demo-1",
-    name: "Toán Cao Cấp",
-    description: "Giải tích, Đại số tuyến tính, Xác suất thống kê",
-    color: "#8b5cf6",
-    icon: "calculator",
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-    shortName: "TOCA",
-    progress: 65,
-    lessons: 12,
-    lastStudied: "Hôm qua",
-    accent: "violet" as SubjectAccent,
-  },
-  {
-    id: "demo-2",
-    name: "Vật Lý Đại Cương",
-    description: "Cơ học, Nhiệt học, Điện từ học, Quang học",
-    color: "#06b6d4",
-    icon: "atom",
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-    shortName: "VALI",
-    progress: 45,
-    lessons: 8,
-    lastStudied: "3 ngày trước",
-    accent: "cyan" as SubjectAccent,
-  },
-  {
-    id: "demo-3",
-    name: "Lập Trình Python",
-    description: "Python cơ bản, OOP, Data Structures, Algorithms",
-    color: "#10b981",
-    icon: "code",
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-    shortName: "LTPY",
-    progress: 80,
-    lessons: 15,
-    lastStudied: "Hôm nay",
-    accent: "emerald" as SubjectAccent,
-  },
-];
-
-/**
- * Get demo subjects (for development/fallback)
- */
-export function getDemoSubjects(): Subject[] {
-  return DEMO_SUBJECTS;
-}

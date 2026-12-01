@@ -34,6 +34,10 @@ class DocumentResponse(DocumentBase):
     # `topics` property), already ordered learn-this-before-that - used to
     # group "Tạo Quiz" chips and Lộ trình per document.
     topics: List[str] = []
+    # Looking for those topics: ready | empty (none found) | pending | failed,
+    # with the reason when failed - the Lộ trình tab shows it and offers a retry.
+    topics_status: str = "pending"
+    topics_error: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

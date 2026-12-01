@@ -418,6 +418,12 @@ class TestDocumentStorage:
             return "Offline test response"
 
         monkeypatch.setattr(llm_manager, "generate", fake_generate)
+        from app.services import chat_service
+
+        async def fake_transcribe(image, mime):
+            return "Bài 1: tính 2 + 2"
+
+        monkeypatch.setattr(chat_service, "transcribe_chat_image", fake_transcribe)
         headers = _login(client)
         png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
 
@@ -441,7 +447,9 @@ class TestDocumentStorage:
         conversation_id = chat["message"]["conversation_id"]
         messages = client.get(f"/api/conversations/{conversation_id}/messages", headers=headers).json()["messages"]
         user_message = next(m for m in messages if m["role"] == "user")
-        assert json.loads(user_message["message_metadata"])["attachments"][0]["id"] == attachment["id"]
+        saved = json.loads(user_message["message_metadata"])["attachments"][0]
+        assert saved["id"] == attachment["id"]
+        assert saved["transcript"] == "Bài 1: tính 2 + 2"  # read once, kept for later turns
 
         assert client.delete(f"/api/conversations/{conversation_id}", headers=headers).status_code == 204
         isolated_storage._cache.clear()

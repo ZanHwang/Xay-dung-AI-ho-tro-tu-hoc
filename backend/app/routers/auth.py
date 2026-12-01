@@ -1,49 +1,73 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from datetime import datetime
+from typing import Tuple
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.schemas.user import (
-    UserCreate, UserResponse, UserUpdate, Token, PasswordChange
+    UserCreate, UserResponse, UserUpdate, Token, PasswordChange, normalize_email,
 )
 from app.services.auth_service import AuthService
-from app.utils.security import get_current_user
+from app.utils.rate_limit import auth_limiter, client_ip
+from app.utils.security import SESSION_MAX_AGE, get_current_session, get_current_user, timestamp
 from app.models import User
 
 router = APIRouter()
 
 
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
-def register(user_data: UserCreate, db: Session = Depends(get_db)):
+def register(user_data: UserCreate, request: Request, db: Session = Depends(get_db)):
     """
-    Register a new user.
+    Register a new user (at most SIGNUPS_PER_IP new accounts per address per hour).
     """
-    auth_service = AuthService(db)
-    user = auth_service.create_user(user_data)
+    ip = client_ip(request)
+    auth_limiter.before_signup(ip)
+    user = AuthService(db).create_user(user_data)
+    auth_limiter.signed_up(ip)
     return user
 
 
 @router.post("/login", response_model=Token)
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     """
-    Login with email and password.
-    Returns JWT access token.
+    Login with email and password. Returns JWT access token.
+    Too many attempts from one address, or too many wrong passwords for one
+    email, answer 429 for a while (app/utils/rate_limit.py).
     """
+    email = normalize_email(form_data.username)
+    auth_limiter.before_login(client_ip(request), email)
     auth_service = AuthService(db)
-    user = auth_service.authenticate_user(
-        type("LoginData", (), {"email": form_data.username, "password": form_data.password})()
-    )
-    token_data = auth_service.create_token(user)
-    return token_data
+    try:
+        user = auth_service.authenticate_user(email, form_data.password)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            auth_limiter.login_failed(email)
+        raise
+    auth_limiter.login_succeeded(email)
+    return auth_service.create_token(user)
 
 
 @router.post("/refresh", response_model=Token)
-def refresh_token(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def refresh_token(session: Tuple[User, dict] = Depends(get_current_session), db: Session = Depends(get_db)):
     """
     Exchange a still-valid token for a fresh one (sliding session): the
     frontend calls this while the user is active, so they are only logged out
-    after a full token lifetime of inactivity, not mid-session.
+    after a full token lifetime of inactivity, not mid-session. A chain of
+    refreshes ends SESSION_MAX_AGE after the sign-in it started from.
     """
-    return AuthService(db).create_token(current_user)
+    user, payload = session
+    now = timestamp(datetime.utcnow())
+    auth_time = payload.get("auth_time")
+    if not isinstance(auth_time, (int, float)):
+        auth_time = now  # a token from before auth_time existed
+    if now - auth_time > SESSION_MAX_AGE.total_seconds():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Phiên đăng nhập đã quá hạn. Hãy đăng nhập lại.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return AuthService(db).create_token(user, auth_time=int(auth_time))
 
 
 @router.post("/logout")
@@ -87,29 +111,12 @@ def change_password(
     db: Session = Depends(get_db)
 ):
     """
-    Change current user's password.
+    Change current user's password. Sessions issued before the change stop
+    working; the token returned keeps this device signed in.
     """
-    auth_service = AuthService(db)
-    auth_service.change_password(
+    token = AuthService(db).change_password(
         current_user,
         password_change.old_password,
         password_change.new_password
     )
-    return {"message": "Password changed successfully"}
-
-
-@router.post("/forgot-password")
-def forgot_password(email: str, db: Session = Depends(get_db)):
-    """
-    Request password reset.
-    Note: Email sending not implemented in MVP.
-    """
-    auth_service = AuthService(db)
-    user = auth_service.get_user_by_email(email)
-
-    # Always return success to prevent email enumeration
-    if user:
-        # TODO: Send reset email
-        pass
-
-    return {"message": "If the email exists, a reset link has been sent"}
+    return {"message": "Password changed successfully", **token}
