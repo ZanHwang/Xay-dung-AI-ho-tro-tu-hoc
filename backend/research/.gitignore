@@ -1,0 +1,8 @@
+# Inputs that must never reach the public repo: copyrighted PDFs, big public
+# datasets, the paid-API cache. Results (small CSV / Markdown / PNG) are kept.
+.env
+.venv/
+*/data/
+*/cache/
+*.pdf
+*.csv.gz

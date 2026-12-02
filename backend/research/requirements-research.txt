@@ -1,0 +1,8 @@
+# Only for the offline experiments in backend/research/ - NOT installed on the server.
+numpy>=1.26
+pandas>=2.1
+scikit-learn>=1.4
+matplotlib>=3.8
+PyMuPDF==1.26.0
+httpx==0.26.0
+pytest>=8.0
