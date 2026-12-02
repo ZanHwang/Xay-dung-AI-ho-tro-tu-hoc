@@ -10,6 +10,10 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 Points = Annotated[Decimal, Field(ge=0, le=100, max_digits=5, decimal_places=2)]
 PositivePoints = Annotated[Decimal, Field(gt=0, le=100, max_digits=5, decimal_places=2)]
 FileRole = Literal["exam", "answer", "official"]
+SubmissionState = Literal["grading", "awaiting_review", "graded", "needs_review", "failed"]
+# A stored file can also be "combined": questions and work on the same sheet
+# (its pages are read as an exam page and an answer page).
+UploadRole = Literal["exam", "answer", "official", "combined"]
 
 
 class Criterion(BaseModel):
@@ -69,6 +73,14 @@ class ObservedChoice(BaseModel):
     letter_only: bool = False
 
 
+class NumberDispute(BaseModel):
+    """One question whose numbers two independent readings of the page did
+    not agree on (and a third did not settle): the learner decides."""
+    label: str = Field(max_length=48)
+    first: str = Field(default="", max_length=2000)
+    second: str = Field(default="", max_length=2000)
+
+
 class PageReading(BaseModel):
     role: FileRole
     file: str
@@ -78,6 +90,9 @@ class PageReading(BaseModel):
     ocr_version: int = 0
     reading_note: str = Field(default="", max_length=1000)
     choices: list[ObservedChoice] = Field(default_factory=list, max_length=50)
+    disputes: list[NumberDispute] = Field(default_factory=list, max_length=50)
+    # The learner looked at this reading and confirmed or corrected it.
+    confirmed: bool = False
 
 
 class CriterionScore(BaseModel):
@@ -97,6 +112,11 @@ class QuestionGrade(BaseModel):
     correction: str
     source: Literal["teacher", "official", "ai"]
     criteria: list[CriterionScore] = Field(default_factory=list)
+    # How sure the conclusion is (02/12/2026): "high" when the key was checked
+    # (official key, two independent solvings, SymPy, a checked cached key) AND
+    # the learner confirmed the readings; why, in confidence_notes.
+    confidence: Literal["high", "low"] | None = None
+    confidence_notes: list[str] = Field(default_factory=list)
 
 
 class QuestionReview(BaseModel):
@@ -104,10 +124,34 @@ class QuestionReview(BaseModel):
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
 
+class PageConfirm(BaseModel):
+    """The learner's checked (and maybe corrected) reading of one page."""
+    role: FileRole
+    file: str = Field(min_length=1, max_length=255)
+    page: int = Field(ge=1, le=100)
+    text: str = Field(min_length=1, max_length=18000)
+
+
+class ConfirmPagesIn(BaseModel):
+    revision: int = Field(ge=1)
+    pages: list[PageConfirm] = Field(min_length=1, max_length=24)
+
+
+class FixReadingIn(BaseModel):
+    """Ask the AI to correct a page reading as the learner says (text only)."""
+    text: str = Field(min_length=1, max_length=18000)
+    instruction: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+class FixReadingOut(BaseModel):
+    text: str
+
+
 class AnalysisOut(BaseModel):
     # grading: the AI is reading and grading it in the background;
+    # awaiting_review: read, waiting for the learner to check the readings;
     # failed: that could not finish (AI unavailable, interrupted) - grade again.
-    state: Literal["grading", "graded", "needs_review", "failed"] = "needs_review"
+    state: SubmissionState = "needs_review"
     kind: Literal["multiple_choice", "written", "mixed"] | None = None
     reason: str = ""
     max_total: Decimal | None = None
@@ -125,7 +169,7 @@ class AnalysisOut(BaseModel):
 
 class FileOut(BaseModel):
     id: UUID
-    role: FileRole
+    role: UploadRole
     name: str
     media_type: str
 
@@ -133,11 +177,15 @@ class FileOut(BaseModel):
 class SubmissionSummary(BaseModel):
     id: UUID
     title: str
-    state: Literal["grading", "graded", "needs_review", "failed"]
+    state: SubmissionState
     kind: Literal["multiple_choice", "written", "mixed"] | None
     ai_total: Decimal | None
     max_total: Decimal | None
     created_at: datetime
+    # What the learner is shown (no score, 02/12/2026): questions fully right
+    # out of all questions; None until something was graded.
+    correct_count: int | None = None
+    question_count: int | None = None
 
 
 class SubmissionOut(SubmissionSummary):

@@ -34,6 +34,12 @@ CHUNK_OVERLAP = 100  # overlap so sentences don't get split across chunks
 # A page whose text layer yields fewer characters than this is treated as
 # scan-only and routed through OCR.
 MIN_TEXT_LENGTH = 200
+# A thin-text page is taken as a scan (and OCR'd) when one picture covers at
+# least this share of it: a scanner that stamps a page number or a header in
+# a text layer leaves a few characters, but the page is still one big image.
+# A lecture slide with a short title and a figure stays below it - its figure
+# is captioned instead (much cheaper than OCR of the whole page).
+SCAN_IMAGE_COVERAGE = 0.7
 # Minimum pixel area for an embedded image to count as a figure/chart
 # (icons, bullets and tiny logos fall below this).
 MIN_FIGURE_AREA = 150 * 150
@@ -145,6 +151,31 @@ class PdfFile:
                 text = (page.get_text("text") or "").strip()
                 out.append((i, text, len(text) < MIN_TEXT_LENGTH))
             return out
+
+    def image_coverage(self, page_no: int) -> float:
+        """Share (0..1) of the page covered by its largest picture."""
+        with self._lock:
+            try:
+                page = self._doc[page_no - 1]
+                rect = page.rect
+                area = rect.width * rect.height
+                if area <= 0:
+                    return 0.0
+                best = 0.0
+                for info in page.get_image_info():
+                    box = fitz.Rect(info.get("bbox") or (0, 0, 0, 0)) & rect
+                    if not box.is_empty:
+                        best = max(best, box.width * box.height / area)
+                return min(best, 1.0)
+            except Exception:
+                return 0.0
+
+    def is_scan(self, page_no: int, text: str) -> bool:
+        """A page to OCR: no text layer at all, or a thin one (under
+        MIN_TEXT_LENGTH) on a page that is mostly one picture."""
+        if not text:
+            return True
+        return len(text) < MIN_TEXT_LENGTH and self.image_coverage(page_no) >= SCAN_IMAGE_COVERAGE
 
     def render(self, page_no: int, dpi: int = OCR_DPI) -> Optional[bytes]:
         """One page as a PNG (for OCR)."""

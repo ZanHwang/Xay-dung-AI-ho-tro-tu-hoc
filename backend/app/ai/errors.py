@@ -20,6 +20,12 @@ class AIAccountError(AIServiceError):
     retrying is pointless, and every following call fails the same way."""
 
 
+class AITruncatedError(AIServiceError):
+    """The answer was cut at its length limit - seen 02/12/2026 when a page
+    reading fell into repeating itself up to 12 000 tokens. It is about that
+    input (one page), not the service: the caller treats it as unreadable."""
+
+
 class AIUnavailableError(AIServiceError):
     """A text answer could not be produced even after retrying (rate limit,
     OpenAI outage, timeout, broken response). Worth trying again later."""

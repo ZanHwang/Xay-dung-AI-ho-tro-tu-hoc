@@ -4,6 +4,7 @@ import { useState } from "react";
 import { PenLine, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { MistakesPanel } from "../components/mistakes-panel";
 import { PersonalExams } from "../components/personal-exams";
 import { ESSAY_LIMITS, essayApi, type EssayGrade } from "../services/essay-api";
 
@@ -37,10 +38,12 @@ export function EssayPage() {
           <TabsList className="segmented" aria-label="Cách nộp bài">
             <TabsTrigger value="files">Gửi tệp</TabsTrigger>
             <TabsTrigger value="typed">Gõ trực tiếp</TabsTrigger>
+            <TabsTrigger value="mistakes">Lỗi hay gặp</TabsTrigger>
           </TabsList>
         </div>
         <TabsContent value="files"><PersonalExams /></TabsContent>
         <TabsContent value="typed"><TypedEssay /></TabsContent>
+        <TabsContent value="mistakes"><MistakesPanel /></TabsContent>
       </Tabs>
     </div>
   );
@@ -56,10 +59,10 @@ function Count({ value, limit }: { value: string; limit: number }) {
   );
 }
 
-/** Color of a score tag: full marks, part of them, or none. */
-function scoreTone(score: number, max: number) {
-  if (score >= max) return "pill-green";
-  return score > 0 ? "pill-amber" : "pill-red";
+/** Met, partly met or not met: shown instead of points (02/12/2026). */
+function criterionVerdict(score: number, max: number) {
+  if (score >= max) return { label: "Đạt", tone: "pill-green", met: true };
+  return score > 0 ? { label: "Đạt một phần", tone: "pill-amber", met: false } : { label: "Chưa đạt", tone: "pill-red", met: false };
 }
 
 function TypedEssay() {
@@ -135,16 +138,16 @@ function TypedEssay() {
           <div className="empty">
             <PenLine className="mb-2 size-7" style={{ color: "var(--muted)" }} aria-hidden="true" />
             <h3>Chưa chấm bài nào</h3>
-            <p>Nhập đề, barem và bài làm rồi bấm “Chấm bài này” để xem điểm và nhận xét theo từng tiêu chí.</p>
+            <p>Nhập đề, barem và bài làm rồi bấm “Chấm bài này” để xem đạt / chưa đạt và nhận xét theo từng tiêu chí.</p>
           </div>
         ) : (
           <>
             <div className="total mb-4">
               <span className="score-pen big">
-                {result.total.toLocaleString("vi-VN", { maximumFractionDigits: 1 })}
+                {result.scores.filter((s) => criterionVerdict(s.score, s.max).met).length}/{result.scores.length}
               </span>
               <div>
-                <h3>trên {result.max_total} điểm</h3>
+                <h3>tiêu chí đạt</h3>
                 <span className="pill pill-blue">{gradeMethods[result.mode]}</span>
               </div>
             </div>
@@ -152,7 +155,7 @@ function TypedEssay() {
               <div key={s.criterion} className="graded">
                 <div className="flex items-start justify-between gap-3">
                   <b>{s.criterion}</b>
-                  <span className={`pill ${scoreTone(s.score, s.max)}`}>{s.score} / {s.max}</span>
+                  <span className={`pill ${criterionVerdict(s.score, s.max).tone}`}>{criterionVerdict(s.score, s.max).label}</span>
                 </div>
                 {s.quote ? <p className="quote"><span className="mark-hl">{s.quote}</span></p> : null}
                 {s.feedback ? <p className="mt-1">{s.feedback}</p> : null}

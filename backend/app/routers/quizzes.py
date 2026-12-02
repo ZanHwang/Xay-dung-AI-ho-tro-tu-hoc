@@ -169,6 +169,17 @@ async def get_quizzes_full(
     )
 
 
+@router.get("/mastery")
+def topic_mastery(
+    subject_id: Optional[UUID] = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    service: QuizService = Depends(get_quiz_service),
+):
+    """Mức nắm chủ đề (H10): per topic, the chance the learner still recalls
+    its questions now (forgetting model), weakest first."""
+    return service.mastery(current_user.id, subject_id)
+
+
 @router.get("/{quiz_id}", response_model=QuizWithQuestionsResponse)
 async def get_quiz(
     quiz_id: UUID,

@@ -53,6 +53,26 @@ def slides_with_logo(pages: int) -> bytes:
     return doc.tobytes()
 
 
+def scanned_with_stamp(pages: int) -> bytes:
+    """Scanned pages (one full-page picture each) where the scanner also put a
+    short text line (page number / header) in a text layer."""
+    doc = fitz.open(stream=scanned_pdf(pages), filetype="pdf")
+    for n, page in enumerate(doc, 1):
+        page.insert_text((40, 30), f"So GD-DT - trang {n}", fontsize=9)
+    return doc.tobytes()
+
+
+def short_slides(pages: int) -> bytes:
+    """Lecture slides: a short title (under 200 characters) and a figure that
+    covers a small part of the slide."""
+    doc = fitz.open()
+    for i in range(pages):
+        page = doc.new_page(width=842, height=595)
+        page.insert_text((72, 80), f"Chuong {i}: Dinh luat Newton", fontsize=20)
+        page.insert_image(fitz.Rect(300, 200, 540, 440), stream=_picture(color=(0.1 * i, 0.5, 0.3)))
+    return doc.tobytes()
+
+
 def merged_copies() -> bytes:
     """The same picture stored twice (two files merged into one)."""
     def one() -> fitz.Document:
@@ -186,6 +206,74 @@ def test_pages_stay_in_order_when_read_at_the_same_time(ai, monkeypatch):
     text = "\n".join(ai.stored[0][0])
     assert [text.index(f"chữ của trang {n}") for n in range(1, 7)] == sorted(
         text.index(f"chữ của trang {n}") for n in range(1, 7)
+    )
+
+
+# ---------------------------------------------------------------- thin text layers (P1.1)
+
+def test_a_scan_with_a_stamped_text_line_is_still_read(ai):
+    doc = process(*add_document(scanned_with_stamp(3)))
+
+    assert sorted(ai.ocr_pages) == [1, 2, 3]
+    text = "\n".join(ai.stored[0][0])
+    assert all(f"chữ của trang {n}" in text for n in (1, 2, 3))
+    assert ai.captions == 0  # the page picture is the page, not a figure
+    assert doc.status == DocumentStatus.READY and doc.error_message is None
+
+
+def test_a_slide_with_a_short_title_is_not_ocrd_its_figure_is_described(ai):
+    process(*add_document(short_slides(3)))
+
+    assert ai.ocr_pages == []
+    assert ai.captions == 3
+    text = "\n".join(ai.stored[0][0])
+    assert "Dinh luat Newton" in text
+
+
+def test_a_stamped_scan_whose_ocr_fails_keeps_its_text_line(ai):
+    ai.ocr_reply = lambda page_no: None if page_no == 2 else f"chữ của trang {page_no}"
+
+    doc = process(*add_document(scanned_with_stamp(4)))
+
+    text = "\n".join(ai.stored[0][0])
+    assert "So GD-DT - trang 2" in text
+    assert doc.error_message.startswith("Không đọc được 1/4 trang scan.")
+
+
+# ---------------------------------------------------------------- OCR cut at its cap (P1.2)
+
+def test_a_page_cut_at_the_output_cap_is_kept_and_reported(ai):
+    ai.ocr_reply = lambda page_no: vision.OcrText(f"chữ của trang {page_no}", truncated=page_no == 2)
+
+    doc = process(*add_document(scanned_pdf(3)))
+
+    assert doc.status == DocumentStatus.READY
+    assert "chữ của trang 2" in "\n".join(ai.stored[0][0])
+    assert doc.error_message == "1/3 trang scan quá dài, có thể thiếu phần cuối trang."
+
+
+def test_a_rerun_still_reports_a_cut_page_without_reading_it_again(ai):
+    document_id, user_id = add_document(scanned_pdf(3))
+    ai.ocr_reply = lambda page_no: vision.OcrText(f"chữ của trang {page_no}", truncated=page_no == 1)
+    process(document_id, user_id)
+
+    ai.ocr_pages.clear()
+    doc = process(document_id, user_id)
+
+    assert ai.ocr_pages == []
+    assert doc.error_message == "1/3 trang scan quá dài, có thể thiếu phần cuối trang."
+
+
+def test_failed_and_cut_pages_are_both_reported(ai):
+    ai.ocr_reply = lambda page_no: (
+        None if page_no == 1 else vision.OcrText("chữ", truncated=page_no == 2)
+    )
+
+    doc = process(*add_document(scanned_pdf(4)))
+
+    assert doc.error_message == (
+        "Không đọc được 1/4 trang scan. Bấm Xử lý lại để thử phần còn thiếu. "
+        "1/4 trang scan quá dài, có thể thiếu phần cuối trang."
     )
 
 

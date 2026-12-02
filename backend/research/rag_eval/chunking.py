@@ -76,5 +76,22 @@ def chunk_sentences(items: list[tuple[int, str]], target: int = 1000, overlap: i
        Example: [(3, "A."), (3, "B."), (4, "C.")] in one chunk →
        "[Trang 3]\\nA. B. [Trang 4] C."
     """
-    # TODO(ĐỨC): viết phần thân hàm theo docstring ở trên, rồi xoá dòng raise bên dưới.
-    raise NotImplementedError("ĐỨC viết: chunk_sentences")
+    if not items:
+        return []
+    chunks = []
+    start = 0
+    while True:
+        end = start + 1  # at least one sentence
+        length = len(items[start][1])
+        while end < len(items) and length + 1 + len(items[end][1]) <= target:
+            length += 1 + len(items[end][1])
+            end += 1
+        part = items[start:end]
+        text = f"[Trang {part[0][0]}]\n{part[0][1]}"
+        for (prev_page, _), (page, sentence) in zip(part, part[1:]):
+            text += f" [Trang {page}] {sentence}" if page != prev_page else f" {sentence}"
+        chunks.append(text)
+        if end >= len(items):
+            break
+        start = max(end - overlap, start + 1)
+    return chunks

@@ -13,29 +13,27 @@ NOTE = "Bỏ mảnh câu trước ở mép trên và câu 1.12 bị cắt ở m�
 
 
 @pytest.mark.asyncio
-async def test_uncertain_cropped_exam_gets_one_independent_reread_and_retains_a_scope_note(monkeypatch):
+async def test_an_uncertain_page_is_read_once_and_kept_for_the_learner_to_correct(monkeypatch):
+    # One reading per page (02/12/2026): an unsure reading is not read again,
+    # it is shown beside the photo for the learner to correct.
     monkeypatch.setattr(settings, 'exam_handwriting_enabled', True)
     calls = []
+    unsure = '1.11. Giây đầu đi 0,5 m. 1.12 [không đọc được]'
 
     async def fake(prompt, image=None):
         calls.append(prompt)
         assert image == b'jpeg'
-        if len(calls) == 1:
-            return json.dumps({'readable': False, 'text': '1.11. Giây đầu đi 0,5 m. 1.12 [không đọc được]'})
-        assert 'XÁC MINH OCR TRỰC TIẾP TỪ ẢNH' in prompt
-        assert 'Giây đầu đi 0,5 m' not in prompt  # Do not anchor the reread to the wrong transcription.
-        return json.dumps({'readable': True, 'text': COMPLETE, 'reading_note': NOTE})
+        return json.dumps({'readable': False, 'text': unsure, 'reading_note': NOTE})
 
     monkeypatch.setattr(exam_grading, 'exam_json', fake)
     result, = await exam_grading.read_pages([ExamPage('exam', 'crop.jpg', 1, b'jpeg')], asyncio.Semaphore(1))
-    assert len(calls) == 2 and result.readable
-    assert result.text == COMPLETE and result.reading_note == NOTE
-    assert '9,5 m' in result.text
+    assert len(calls) == 1 and not result.readable
+    assert result.text == unsure and result.reading_note == NOTE
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('role', ['exam', 'answer', 'official'])
-async def test_invalid_image_json_without_pdf_text_can_be_reread_once(monkeypatch, role):
+async def test_invalid_image_json_without_pdf_text_is_not_read_again_and_left_for_the_learner(monkeypatch, role):
     monkeypatch.setattr(settings, 'exam_handwriting_enabled', True)
     calls = 0
 
@@ -46,7 +44,7 @@ async def test_invalid_image_json_without_pdf_text_can_be_reread_once(monkeypatc
 
     monkeypatch.setattr(exam_grading, 'exam_json', fake)
     result, = await exam_grading.read_pages([ExamPage(role, 'crop.jpg', 1, b'jpeg')], asyncio.Semaphore(1))
-    assert result.readable and calls == 2
+    assert not result.readable and result.text == '' and calls == 1
 
 
 @pytest.mark.asyncio
@@ -62,7 +60,7 @@ async def test_a_margin_note_cannot_override_uncertain_numbers_in_the_main_quest
 
     monkeypatch.setattr(exam_grading, 'exam_json', fake)
     result, = await exam_grading.read_pages([ExamPage('exam', 'crop.jpg', 1, b'jpeg')], asyncio.Semaphore(1))
-    assert not result.readable and calls == 2
+    assert not result.readable and calls == 1
 
 
 @pytest.mark.asyncio
@@ -116,56 +114,16 @@ async def test_an_uncertain_main_question_never_reaches_grading_even_with_a_marg
 
 
 @pytest.mark.asyncio
-async def test_a_clear_page_can_be_verified_despite_an_inconsistent_first_readable_flag(monkeypatch):
-    monkeypatch.setattr(settings, 'exam_handwriting_enabled', True)
-    source = 'Câu 6: Liên kết Hydrogen hình thành như thế nào?\nCâu 7: Tại sao nước hòa tan nhiều chất cần thiết?'
-    calls = []
-
-    async def fake(prompt, image=None):
-        calls.append(prompt)
-        if len(calls) == 1:
-            return json.dumps({'readable': False, 'text': source, 'reading_note': '[không đọc được]'})
-        assert 'XÁC MINH OCR TRỰC TIẾP TỪ ẢNH' in prompt
-        assert 'không phải giải hay chấm bài' in prompt
-        assert source not in prompt  # Verify the image, without copying or trusting the first OCR.
-        return json.dumps({'verification': 'verified', 'text': source, 'reading_note': ''})
-
-    monkeypatch.setattr(exam_grading, 'exam_json', fake)
-    result, = await exam_grading.read_pages([ExamPage('exam', 'clear.jpg', 1, b'jpeg')], asyncio.Semaphore(1))
-    assert result.readable and result.text == source and not result.reading_note
-    assert len(calls) == 2
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('status', ['uncertain', 'incomplete'])
-async def test_an_explicit_failed_verification_overrides_a_contradictory_readable_flag(monkeypatch, status):
-    monkeypatch.setattr(settings, 'exam_handwriting_enabled', True)
-    calls = 0
-
-    async def fake(*args):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            return json.dumps({'readable': False, 'text': 'Một số dữ kiện chưa rõ.'})
-        return json.dumps({'readable': True, 'verification': status, 'text': 'Một số dữ kiện chưa rõ.',
-                           'reading_note': 'Chữ số ở cuối dòng bị cắt.'})
-
-    monkeypatch.setattr(exam_grading, 'exam_json', fake)
-    result, = await exam_grading.read_pages([ExamPage('exam', 'unclear.jpg', 1, b'jpeg')], asyncio.Semaphore(1))
-    assert not result.readable and calls == 2
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize('text', ['', 'Câu 1: Giá trị [không đọc được] m.'])
-async def test_verified_status_cannot_override_missing_or_uncertain_source_text(monkeypatch, text):
+async def test_a_readable_flag_cannot_override_missing_or_uncertain_source_text(monkeypatch, text):
     monkeypatch.setattr(settings, 'exam_handwriting_enabled', True)
     calls = 0
 
     async def fake(*args):
         nonlocal calls
         calls += 1
-        return json.dumps({'verification': 'verified', 'text': text})
+        return json.dumps({'readable': True, 'text': text})
 
     monkeypatch.setattr(exam_grading, 'exam_json', fake)
     result, = await exam_grading.read_pages([ExamPage('exam', 'unclear.jpg', 1, b'jpeg')], asyncio.Semaphore(1))
-    assert not result.readable and calls == 2
+    assert not result.readable and calls == 1

@@ -21,7 +21,8 @@ from rag_eval.chunking import chunk_chars, chunk_sentences, page_sentences, page
 from rag_eval.metrics import hit_at_k, reciprocal_rank
 from rag_eval.openai_client import cost_report, embed, shorten
 from rag_eval.pdf_text import document_text, pdf_pages
-from rag_eval.retrieval import BM25, rrf_merge, tokenize, top_k, vector_scores
+from rag_eval.rerank import rerank_ids
+from rag_eval.retrieval import BM25, rrf_merge, tokenize, tokenize_content, top_k, vector_scores
 
 DATA = RESEARCH_DIR / "rag_eval" / "data"
 RESULTS = RESEARCH_DIR / "rag_eval" / "results"
@@ -65,6 +66,8 @@ def summary(rows: list[dict]) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--k", type=int, default=8, help="số đoạn lấy về (app: 8)")
+    parser.add_argument("--rerank-dim", type=int, default=0,
+                        help="thêm 'lai + rerank' (gpt-4o-mini xếp lại 12 ứng viên) ở số chiều này; 0 = không (tốn ~0,0003 USD/câu/cách chia)")
     args = parser.parse_args()
     questions = load_questions()
     docs = sorted((DATA / "docs").glob("*.pdf"))
@@ -83,13 +86,21 @@ def main() -> None:
         bm25 = BM25().fit([tokenize(c) for c in chunks])
         bm25_rankings = [top_k(bm25.scores(tokenize(q["cau_hoi"])), POOL) for q in questions]
         full = embed(chunks)
-        runs = {("BM25", "-"): bm25_rankings}
+        common = BM25().fit([tokenize_content(c) for c in chunks])
+        common_rankings = [top_k(common.scores(tokenize_content(q["cau_hoi"])), POOL) for q in questions]
+        runs = {("BM25", "-"): bm25_rankings, ("BM25 bỏ từ phổ biến", "-"): common_rankings}
         for dim in DIMS:
             matrix = shorten(full, dim)
             queries = shorten(question_vectors, dim)
             vector_rankings = [top_k(vector_scores(queries[i], matrix), POOL) for i in range(len(questions))]
             runs[("vector", dim)] = vector_rankings
             runs[("lai (RRF)", dim)] = [rrf_merge([v, b], limit=POOL) for v, b in zip(vector_rankings, bm25_rankings)]
+            runs[("lai bỏ từ phổ biến", dim)] = [rrf_merge([v, b], limit=POOL) for v, b in zip(vector_rankings, common_rankings)]
+            if dim == args.rerank_dim:
+                runs[("lai + rerank", dim)] = [
+                    rerank_ids(q["cau_hoi"], hybrid[:12], chunks) + hybrid[12:]
+                    for q, hybrid in zip(questions, runs[("lai bỏ từ phổ biến", dim)])
+                ]
         for (method, dim), rankings in runs.items():
             rows = evaluate([r[:args.k] for r in rankings], chunk_docs, chunk_pages, questions)
             for subset, picked in (("tất cả", rows), ("chỉ câu viết lại", [r for r, q in zip(rows, questions) if q["viet_lai"]])):

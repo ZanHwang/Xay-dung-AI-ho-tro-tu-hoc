@@ -30,6 +30,9 @@ from app.utils.security import create_access_token
 def exam_db(tmp_path, monkeypatch):
     # Image-first reading is enabled; the optional text-only mode is checked separately.
     monkeypatch.setattr(settings, "exam_handwriting_enabled", True)
+    # These tests grade straight after reading; the learner's check in between
+    # (awaiting_review) has its own tests (test_exam_review.py).
+    monkeypatch.setattr(settings, "exam_review_before_grading", False)
     async def unexpected_call(*args, **kwargs):
         raise AssertionError("The exam tests must supply their own vision responses.")
 
@@ -284,7 +287,10 @@ def test_uncertain_inputs_never_get_a_score(exam_db, monkeypatch, problem):
     data = result.json()
     assert data["state"] == "needs_review"
     assert data["ai_total"] is None
-    expected = {"bad_quote": ["1"], "wrong_points": ["1"], "missing_answer": ["1"], "conflicting_mark": ["2"]}
+    # conflicting_choice: only question 1 (the two solvings disagree) is held;
+    # question 2 is still graded (02/12/2026 - one doubtful key no longer stops the paper).
+    expected = {"bad_quote": ["1"], "wrong_points": ["1"], "missing_answer": ["1"], "conflicting_mark": ["2"],
+                "conflicting_choice": ["2"]}
     assert [grade["id"] for grade in data["analysis"]["grades"]] == expected.get(problem, [])
     assert data["analysis"]["reason"]
 
@@ -316,7 +322,7 @@ def test_regrade_rereads_legacy_ocr_instead_of_reusing_old_wrong_transcripts(exa
     monkeypatch.setattr(exam_grading, 'exam_json', fresh)
     result = client.post(f"/api/exams/submissions/{previous['id']}/regrade", json={'revision': previous['revision']}, headers=auth)
     assert result.status_code == 200 and result.json()['state'] == 'graded'
-    assert len(calls) == 3
+    assert len(calls) == 3  # question, answer and key pages, each read once
     assert all(page['ocr_version'] == exam_grading.EXAM_OCR_VERSION for page in result.json()['analysis']['pages'])
     assert 'Legacy OCR' not in result.json()['analysis']['pages'][0]['text']
 
@@ -391,9 +397,9 @@ def test_partial_readable_choices_are_graded_without_guessing_a_total(exam_db, m
     retry = client.post(f"/api/exams/submissions/{result['id']}/regrade", json={"revision": 1}, headers=auth)
     assert retry.status_code == 200, retry.text
     assert retry.json()["analysis"]["grades"] == grades
-    # Two initial pages plus one bounded reread of the uncertain answer;
+    # Two pages, each read once (an unsure answer page is not read again);
     # regrading still reuses the stored OCR and does not read images again.
-    assert retry.json()["ai_total"] is None and len(image_reads) == 3
+    assert retry.json()["ai_total"] is None and len(image_reads) == 2
 
 
 def test_retry_chickens_problem_uses_saved_ocr_and_keeps_the_history_entry(exam_db, monkeypatch):
@@ -456,7 +462,7 @@ def test_retry_chickens_problem_uses_saved_ocr_and_keeps_the_history_entry(exam_
     assert data["files"] == prior["files"]
     assert data["state"] == "graded" and data["kind"] == "written"
     assert Decimal(data["ai_total"]) == Decimal(data["max_total"]) == 10
-    assert "tạm dùng tổng 10 điểm" in data["analysis"]["reason"]
+    assert "điểm" not in data["analysis"]["reason"]  # no score is talked about (02/12/2026)
     assert data["analysis"]["questions"][0]["prompt"] == question
     assert len(client.get("/api/exams/history", headers=owner).json()) == 1
     assert client.post(path, json={"revision": 2}, headers=owner).status_code == 409

@@ -3,6 +3,8 @@ import { ApiError, httpClient } from "@/services/http-client";
 export type Points = number | string;
 export type ExamKind = "multiple_choice" | "written" | "mixed";
 export type FileRole = "exam" | "answer" | "official";
+/** "combined": the printed questions and the work on the same sheet. */
+export type UploadRole = FileRole | "combined";
 
 export interface Question {
   id: string;
@@ -26,7 +28,7 @@ export interface RecognizedAnswer {
 
 export interface ExamFile {
   id: string;
-  role: FileRole;
+  role: UploadRole;
   name: string;
   media_type: string;
 }
@@ -40,18 +42,25 @@ export interface QuestionGrade {
   correction: string;
   source: "official" | "ai";
   criteria: (Criterion & { points: Points; quote: string; feedback: string })[];
+  /** high: the key was checked and the learner confirmed the readings. */
+  confidence?: "high" | "low" | null;
+  confidence_notes?: string[];
 }
 
 export interface SubmissionSummary {
   id: string;
   title: string;
   // grading: the AI is still reading and grading it (ask again later);
+  // awaiting_review: read, waiting for the learner to check the readings;
   // failed: grading could not finish - analysis.reason says why.
-  state: "grading" | "graded" | "needs_review" | "failed";
+  state: "grading" | "awaiting_review" | "graded" | "needs_review" | "failed";
   kind: ExamKind | null;
   ai_total: Points | null;
   max_total: Points | null;
   created_at: string;
+  /** Shown instead of a score: questions fully right out of all (null until graded). */
+  correct_count?: number | null;
+  question_count?: number | null;
 }
 
 export interface Submission extends SubmissionSummary {
@@ -62,15 +71,33 @@ export interface Submission extends SubmissionSummary {
     answers: RecognizedAnswer[];
     grades: QuestionGrade[];
     review_items?: { id: string; reason: string }[];
-    pages: {
-      role: FileRole; file: string; page: number; text: string; readable: boolean;
-      choices: { label: string; selected_options: string[] }[];
-    }[];
+    pages: PageReading[];
   };
   files: ExamFile[];
 }
 
-function appendFiles(form: FormData, field: FileRole, files: File[]) {
+export interface PageReading {
+  role: FileRole; file: string; page: number; text: string; readable: boolean;
+  /** What the AI says it could not read well on this page. */
+  reading_note?: string;
+  choices: { label: string; selected_options: string[] }[];
+  /** The learner already checked / corrected this reading. */
+  confirmed?: boolean;
+}
+
+/** Topics and kinds of mistakes from the learner's graded papers (G5). */
+export interface MistakesSummary {
+  total: number;
+  error_types: { type: string; label: string; count: number }[];
+  topics: { topic: string; count: number; papers: number; last_at: string; error_types: Record<string, number> }[];
+  recent: { submission_id: string; question_id: string; topic: string; error_type: string; summary: string; created_at: string }[];
+}
+
+export interface PageConfirm {
+  role: FileRole; file: string; page: number; text: string;
+}
+
+function appendFiles(form: FormData, field: UploadRole, files: File[]) {
   for (const file of files) form.append(`${field}_files`, file);
 }
 
@@ -89,16 +116,27 @@ async function requireExamApi<T>(request: Promise<T>): Promise<T> {
 
 export const examApi = {
   history: () => requireExamApi(httpClient.get<SubmissionSummary[]>("/exams/history")),
-  personal(exam: File[], answer: File[], official: File[]) {
+  mistakes: () => requireExamApi(httpClient.get<MistakesSummary>("/exams/mistakes")),
+  /** Separate question paper and work, or (`combined`) work done on the paper itself. */
+  personal(exam: File[], answer: File[], official: File[], combined: File[] = []) {
     const form = new FormData();
     appendFiles(form, "exam", exam);
     appendFiles(form, "answer", answer);
     appendFiles(form, "official", official);
+    appendFiles(form, "combined", combined);
     return requireExamApi(httpClient.post<Submission>("/exams/submissions", form));
   },
   submission: (id: string) => httpClient.get<Submission>(submissionPath(id)),
   regradePersonal: (submission: Submission) => requireExamApi(
     httpClient.post<Submission>(`${submissionPath(submission.id)}/regrade`, { revision: submission.revision }),
   ),
+  /** Grade again from the learner's checked readings (no photo re-read). */
+  confirmPages: (submission: Submission, pages: PageConfirm[]) => requireExamApi(
+    httpClient.post<Submission>(`${submissionPath(submission.id)}/confirm-pages`, { revision: submission.revision, pages }),
+  ),
+  /** "Nhờ AI sửa": the reading corrected as the learner asks (text only, not saved). */
+  fixReading: (submission: Submission, text: string, instruction: string) => requireExamApi(
+    httpClient.post<{ text: string }>(`${submissionPath(submission.id)}/fix-reading`, { text, instruction }),
+  ).then((answer) => answer.text),
   file: (submissionId: string, fileId: string) => httpClient.getBlob(`${submissionPath(submissionId)}/files/${fileId}`),
 };

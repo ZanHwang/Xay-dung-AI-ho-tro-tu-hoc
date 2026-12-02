@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { examApi, type ExamFile } from "../services/exam-api";
 
-export const fileRoles = { exam: "Đề thi", answer: "Bài làm", official: "Đáp án chính thức" };
+export const fileRoles = { exam: "Đề thi", answer: "Bài làm", official: "Đáp án chính thức", combined: "Làm trên đề" };
 
 export function ExamFilePicker({
   label, files, onChange, optional = false, disabled = false, tone = "cover-cyan",
@@ -40,7 +40,7 @@ export function ExamFilePicker({
   );
 }
 
-function OriginalFile({ submissionId, file }: { submissionId: string; file: ExamFile }) {
+export function OriginalFile({ submissionId, file }: { submissionId: string; file: ExamFile }) {
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {

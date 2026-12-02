@@ -28,11 +28,12 @@ from app.ai import vision
 from app.config import settings
 from app.schemas.exam import ObservedChoice, PageReading
 from app.services.essay_service import EssayService
+from app.ai.stage import AI_STAGE
 from app.services.exam_grading import EXAM_OCR_VERSION, analyze_submission
 from grading_eval import metrics
 
 # USD per 1M tokens (input, output) - OpenAI price list, 01/12/2026.
-PRICES = {"gpt-4o": (2.50, 10.00), "gpt-4o-mini": (0.15, 0.60)}
+PRICES = {"gpt-4o": (2.50, 10.00), "gpt-4o-mini": (0.15, 0.60), "text-embedding-3-small": (0.02, 0.0)}
 CALLS: list[dict] = []
 # Which grading an OpenAI call belongs to (each grading runs in its own task).
 TAG: contextvars.ContextVar[str] = contextvars.ContextVar("eval_tag", default="-")
@@ -53,11 +54,26 @@ class Recording:
         except Exception:  # noqa: BLE001 - not JSON: no usage to record
             pass
         CALLS.append({
-            "tag": TAG.get(), "model": (kwargs.get("json") or {}).get("model"), "status": response.status_code,
+            "tag": TAG.get(), "stage": AI_STAGE.get(), "model": (kwargs.get("json") or {}).get("model"), "status": response.status_code,
             "in": usage.get("prompt_tokens", 0), "out": usage.get("completion_tokens", 0),
             "seconds": round(time.perf_counter() - started, 2),
         })
         return response
+
+
+def cost_by_stage(calls: list[dict]) -> dict[str, dict]:
+    """Calls, tokens and USD of each grading step, most expensive first."""
+    stages: dict[str, dict] = {}
+    for call in calls:
+        row = stages.setdefault(call.get("stage", "-"), {"calls": 0, "in": 0, "out": 0, "usd": 0.0})
+        row["calls"] += 1
+        row["in"] += call["in"]
+        row["out"] += call["out"]
+        price_in, price_out = PRICES.get(call["model"] or "", (0.0, 0.0))
+        row["usd"] += call["in"] * price_in / 1e6 + call["out"] * price_out / 1e6
+    for row in stages.values():
+        row["usd"] = round(row["usd"], 4)
+    return dict(sorted(stages.items(), key=lambda kv: -kv[1]["usd"]))
 
 
 def cost(calls: list[dict]) -> float:

@@ -63,7 +63,18 @@ export function mapQuiz(api: ApiQuiz, questions: QuizQuestion[] = []): Quiz {
 // Quiz API Service
 // =============================================================================
 
+/** "Mức nắm chủ đề": the chance (0..1) the learner still recalls a topic's questions now. */
+export interface TopicMastery {
+  topic: string;
+  mastery: number;
+  questions: number;
+  due: number;
+}
+
 export const quizApi = {
+  /** Topic mastery from the forgetting model, weakest first. */
+  mastery: (subjectId?: string) =>
+    httpClient.get<TopicMastery[]>(`/quizzes/mastery${subjectId ? `?subject_id=${encodeURIComponent(subjectId)}` : ""}`),
   /**
    * List quizzes, optionally filtered by subject
    */

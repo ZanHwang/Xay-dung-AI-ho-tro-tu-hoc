@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from app.database import get_db
 from app.models import User
 from app.models.exam import ExamSubmission
-from app.schemas.exam import SubmissionOut, SubmissionSummary
+from app.schemas.exam import ConfirmPagesIn, FixReadingIn, FixReadingOut, SubmissionOut, SubmissionSummary
 from app.services.exam_service import ExamService, file_content
 from app.services.exam_uploads import collect_uploads
 from app.utils.security import get_current_user
@@ -43,16 +43,23 @@ def history(user: User = Depends(get_current_user), service: ExamService = Depen
     return service.personal_history(user)
 
 
+@router.get("/exams/mistakes")
+def mistakes(user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service)):
+    """Topics and kinds of mistakes found in this learner's graded papers."""
+    return service.mistakes(user)
+
+
 @router.post("/exams/submissions", response_model=SubmissionOut, status_code=201)
 async def submit_personal(
-    exam_files: list[UploadFile] = File(...),
-    answer_files: list[UploadFile] = File(...),
+    exam_files: list[UploadFile] = File(default_factory=list),
+    answer_files: list[UploadFile] = File(default_factory=list),
     official_files: list[UploadFile] = File(default_factory=list),
+    combined_files: list[UploadFile] = File(default_factory=list),
     user: User = Depends(get_current_user),
     service: ExamService = Depends(get_exam_service),
 ):
     uploads, pages = await collect_uploads({
-        "exam": exam_files, "answer": answer_files, "official": official_files,
+        "exam": exam_files, "answer": answer_files, "official": official_files, "combined": combined_files,
     })
     return await service.submit(user, uploads, pages)
 
@@ -70,6 +77,24 @@ async def regrade_personal(
     user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service),
 ):
     return await service.regrade_personal(submission_id, user, data.revision)
+
+
+@router.post("/exams/submissions/{submission_id}/confirm-pages", response_model=SubmissionOut)
+async def confirm_pages(
+    submission_id: UUID, data: ConfirmPagesIn,
+    user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service),
+):
+    """The learner's checked / corrected readings: grade again from them."""
+    return await service.confirm_pages(submission_id, user, data)
+
+
+@router.post("/exams/submissions/{submission_id}/fix-reading", response_model=FixReadingOut)
+async def fix_reading(
+    submission_id: UUID, data: FixReadingIn,
+    user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service),
+):
+    """'Nhờ AI sửa': the page reading corrected as the learner asks (not saved)."""
+    return await service.fix_reading(submission_id, user, data)
 
 
 @router.get("/exams/submissions/{submission_id}/files/{file_id}")

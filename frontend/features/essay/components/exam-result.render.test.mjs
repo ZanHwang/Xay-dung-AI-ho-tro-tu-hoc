@@ -35,20 +35,35 @@ function result(kind = "written", points = "3") {
   };
 }
 
-test("partial written grading shows earned points instead of a wrong-answer label", () => {
+test("a partly right written answer says so, with no score", () => {
   const html = renderToStaticMarkup(React.createElement(ExamResult, { result: result() }));
-  assert.match(html, /AI 3 \/ 5/);
-  assert.match(html, /Đã chấm 1 \/ 2 câu/);
-  assert.doesNotMatch(html, />Sai<|câu đúng/);
+  assert.match(html, />Đúng một phần</);
+  assert.match(html, />0\/2</);  // no question fully right out of two
+  assert.match(html, /1 câu đúng một phần/);
+  assert.match(html, /1 câu cần bạn kiểm tra/);
+  assert.doesNotMatch(html, /điểm|AI 3/);
 });
 
-test("zero points in a written answer remain an explicit numeric score", () => {
+test("a written answer with nothing right is wrong, not a number", () => {
   const html = renderToStaticMarkup(React.createElement(ExamResult, { result: result("written", "0") }));
-  assert.match(html, /AI 0 \/ 5/);
+  assert.match(html, />Sai</);
+  assert.doesNotMatch(html, /AI 0|điểm/);
 });
 
-test("partial multiple-choice results retain their correct-answer summary", () => {
+test("a right multiple-choice answer counts as a right question", () => {
   const html = renderToStaticMarkup(React.createElement(ExamResult, { result: result("multiple_choice", "5") }));
-  assert.match(html, /1 \/ 1 câu đúng/);
+  assert.match(html, />1\/2</);
+  assert.match(html, />câu đúng</);
   assert.match(html, />Đúng</);
+});
+
+test("each conclusion says how sure the AI is and why", () => {
+  const sure = result("multiple_choice", "5");
+  sure.analysis.grades[0] = { ...sure.analysis.grades[0], confidence: "high", confidence_notes: ["Đã tính lại bằng SymPy, khớp đáp án."] };
+  const html = renderToStaticMarkup(React.createElement(ExamResult, { result: sure }));
+  assert.match(html, />AI chắc chắn</);
+  assert.match(html, /Đã tính lại bằng SymPy, khớp đáp án\./);
+  const unsure = result();
+  unsure.analysis.grades[0] = { ...unsure.analysis.grades[0], confidence: "low", confidence_notes: ["Bản đọc chưa được bạn xác nhận."] };
+  assert.match(renderToStaticMarkup(React.createElement(ExamResult, { result: unsure })), />Nên xem lại</);
 });

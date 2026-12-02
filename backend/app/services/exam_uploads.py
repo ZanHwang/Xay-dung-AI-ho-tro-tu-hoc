@@ -5,12 +5,15 @@ import fitz
 from fastapi import HTTPException, UploadFile
 from starlette.concurrency import run_in_threadpool
 
-from app.schemas.exam import FileRole
+from app.schemas.exam import FileRole, UploadRole
 
 MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_UPLOAD_BYTES = 24 * 1024 * 1024
 MAX_PAGES = 12
 MAX_FILES_PER_ROLE = 6
+# Work done on the question paper itself: one photo per sheet, so up to a
+# whole submission's pages (each photo counts once, not as question + answer).
+MAX_COMBINED_FILES = MAX_PAGES
 HANDWRITING_DISABLED_MESSAGE = (
     "Nhận diện bài làm viết tay hoặc bằng ảnh đang tạm tắt. "
     "Hãy dùng PDF tự luận có chữ có thể chọn và sao chép."
@@ -19,7 +22,8 @@ HANDWRITING_DISABLED_MESSAGE = (
 
 @dataclass(frozen=True)
 class ExamUpload:
-    role: FileRole
+    # "combined": a page holding the printed questions and the learner's work.
+    role: UploadRole
     name: str
     media_type: str
     content: bytes
@@ -32,6 +36,9 @@ class ExamPage:
     number: int
     image: bytes
     native_text: str = ""
+    # Read from a "combined" photo: the printed questions and the learner's
+    # work share the page, each reading keeps only its own part.
+    on_paper: bool = False
 
 
 def file_format(content: bytes) -> tuple[str, str]:
@@ -44,10 +51,16 @@ def file_format(content: bytes) -> tuple[str, str]:
     raise HTTPException(422, "Chỉ hỗ trợ tệp PDF, PNG hoặc JPEG hợp lệ.")
 
 
-async def collect_uploads(groups: dict[FileRole, list[UploadFile]]) -> tuple[list[ExamUpload], list[ExamPage]]:
+async def collect_uploads(groups: dict[UploadRole, list[UploadFile]]) -> tuple[list[ExamUpload], list[ExamPage]]:
     uploads = []
     size = 0
-    if any(len(files) > MAX_FILES_PER_ROLE for files in groups.values()):
+    if groups.get("combined") and (groups.get("exam") or groups.get("answer")):
+        raise HTTPException(422, "Chọn một kiểu nộp: đề và bài làm riêng, hoặc làm ngay trên đề.")
+    if not groups.get("combined") and not (groups.get("exam") and groups.get("answer")):
+        raise HTTPException(422, "Cần tải đề và bài làm, hoặc ảnh làm ngay trên đề.")
+    if len(groups.get("combined", [])) > MAX_COMBINED_FILES:
+        raise HTTPException(422, f"Làm ngay trên đề nhận tối đa {MAX_COMBINED_FILES} ảnh hoặc tệp.")
+    if any(len(files) > MAX_FILES_PER_ROLE for role, files in groups.items() if role != "combined"):
         raise HTTPException(422, f"Mỗi mục nhận tối đa {MAX_FILES_PER_ROLE} tệp.")
     for role, files in groups.items():
         for file in files:
@@ -63,14 +76,18 @@ async def collect_uploads(groups: dict[FileRole, list[UploadFile]]) -> tuple[lis
 
 
 def render_uploads(uploads: list[ExamUpload]) -> list[ExamPage]:
+    """Each page of each file, as an image. A "combined" page is read twice
+    (its questions, then the learner's work) but counts once in the limit."""
     pages = []
+    counted = 0
     for upload in uploads:
         try:
             kind, _ = file_format(upload.content)
             with fitz.open(stream=upload.content, filetype=kind) as document:
                 if document.needs_pass or not document.page_count:
                     raise ValueError("No readable pages")
-                if len(pages) + document.page_count > MAX_PAGES:
+                counted += document.page_count
+                if counted > MAX_PAGES:
                     raise HTTPException(422, f"Tổng số trang và ảnh tối đa là {MAX_PAGES}.")
                 for page in document:
                     native_text = ""
@@ -89,9 +106,13 @@ def render_uploads(uploads: list[ExamUpload]) -> list[ExamPage]:
                     pixels = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB)
                     if min(pixels.width, pixels.height) < 16:
                         raise ValueError("Invalid page dimensions")
-                    pages.append(ExamPage(
-                        upload.role, upload.name, page.number + 1, pixels.tobytes("jpeg", jpg_quality=92), native_text,
-                    ))
+                    image = pixels.tobytes("jpeg", jpg_quality=92)
+                    if upload.role == "combined":
+                        # Embedded PDF text mixes questions and answers: read the image.
+                        pages.extend(ExamPage(role, upload.name, page.number + 1, image, on_paper=True)
+                                     for role in ("exam", "answer"))
+                    else:
+                        pages.append(ExamPage(upload.role, upload.name, page.number + 1, image, native_text))
         except (RuntimeError, ValueError) as exc:
             raise HTTPException(422, f"Không đọc được tệp {upload.name}. Hãy thử tệp khác.") from exc
     return pages

@@ -25,15 +25,22 @@ def load_traces(path, nrows: int = 500_000) -> pd.DataFrame:
          y             = p_recall clipped to [0, 1]
     3. reset the index (0, 1, 2, ...).
     """
-    # TODO(HÀ): viết phần thân hàm theo docstring ở trên, rồi xoá dòng raise bên dưới.
-    raise NotImplementedError("HÀ viết: load_traces")
+    df = pd.read_csv(path, nrows=nrows)
+    df = df[(df["delta"] > 0) & (df["history_correct"] <= df["history_seen"])].copy()
+    df["delta_days"] = df["delta"] / 86400
+    df["history_wrong"] = df["history_seen"] - df["history_correct"]
+    df["y"] = df["p_recall"].clip(0, 1)
+    return df.reset_index(drop=True)
 
 
 def feature_matrix(df: pd.DataFrame) -> np.ndarray:
     """HÀ VIẾT. One row per trace, 3 float columns in this order:
     [1.0, sqrt(1 + history_correct), sqrt(1 + history_wrong)]  (FEATURE_NAMES)."""
-    # TODO(HÀ): viết phần thân hàm theo docstring ở trên, rồi xoá dòng raise bên dưới.
-    raise NotImplementedError("HÀ viết: feature_matrix")
+    return np.column_stack([
+        np.ones(len(df)),
+        np.sqrt(1 + df["history_correct"].to_numpy(dtype=float)),
+        np.sqrt(1 + df["history_wrong"].to_numpy(dtype=float)),
+    ])
 
 
 def time_split(df: pd.DataFrame, test_frac: float = 0.1) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -41,5 +48,6 @@ def time_split(df: pd.DataFrame, test_frac: float = 0.1) -> tuple[pd.DataFrame, 
     (stable sort: df.sort_values("timestamp", kind="mergesort")), the first
     int(len * (1 - test_frac)) rows are train, the rest test. Both with
     reset index."""
-    # TODO(HÀ): viết phần thân hàm theo docstring ở trên, rồi xoá dòng raise bên dưới.
-    raise NotImplementedError("HÀ viết: time_split")
+    ordered = df.sort_values("timestamp", kind="mergesort")
+    cut = int(len(ordered) * (1 - test_frac))
+    return ordered.iloc[:cut].reset_index(drop=True), ordered.iloc[cut:].reset_index(drop=True)

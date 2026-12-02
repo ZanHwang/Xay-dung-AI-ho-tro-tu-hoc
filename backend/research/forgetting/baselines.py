@@ -19,8 +19,8 @@ P_MIN, P_MAX = 1e-4, 1 - 1e-4
 def predict_from_half_life(delta_days, half_life) -> np.ndarray:
     """HÀ VIẾT. p = 2 ** (-delta_days / half_life), clipped to [P_MIN, P_MAX].
     Works element by element on numpy arrays (or pandas Series)."""
-    # TODO(HÀ): viết phần thân hàm theo docstring ở trên, rồi xoá dòng raise bên dưới.
-    raise NotImplementedError("HÀ viết: predict_from_half_life")
+    p = np.power(2.0, -np.asarray(delta_days, dtype=float) / np.asarray(half_life, dtype=float))
+    return np.clip(p, P_MIN, P_MAX)
 
 
 def ladder_half_life(df: pd.DataFrame) -> np.ndarray:
@@ -29,14 +29,13 @@ def ladder_half_life(df: pd.DataFrame) -> np.ndarray:
     clipped to [0, 6] (each right answer goes up one step, each wrong one
     down; the app actually drops to 0 on a wrong answer, but the data only
     has totals). Return LADDER_DAYS[stage] for every row (numpy array)."""
-    # TODO(HÀ): viết phần thân hàm theo docstring ở trên, rồi xoá dòng raise bên dưới.
-    raise NotImplementedError("HÀ viết: ladder_half_life")
+    stage = np.clip(df["history_correct"].to_numpy() - df["history_wrong"].to_numpy(), 0, len(LADDER_DAYS) - 1)
+    return np.asarray(LADDER_DAYS)[stage.astype(int)]
 
 
 def constant_baseline(train_y, n: int) -> np.ndarray:
     """HÀ VIẾT. Predict the mean of train_y for all n test rows."""
-    # TODO(HÀ): viết phần thân hàm theo docstring ở trên, rồi xoá dòng raise bên dưới.
-    raise NotImplementedError("HÀ viết: constant_baseline")
+    return np.full(n, float(np.mean(train_y)))
 
 
 def logistic_baseline(train: pd.DataFrame, test: pd.DataFrame) -> np.ndarray:
@@ -44,5 +43,9 @@ def logistic_baseline(train: pd.DataFrame, test: pd.DataFrame) -> np.ndarray:
     Inputs: feature_matrix(df) plus one more column log(1 + delta_days)
     (np.log1p). Target: 1 when y >= 0.5 else 0. Fit on train, return the
     predicted probability of class 1 for test (predict_proba(...)[:, 1])."""
-    # TODO(HÀ): viết phần thân hàm theo docstring ở trên, rồi xoá dòng raise bên dưới.
-    raise NotImplementedError("HÀ viết: logistic_baseline")
+    def inputs(df):
+        return np.column_stack([feature_matrix(df), np.log1p(df["delta_days"].to_numpy())])
+
+    model = LogisticRegression(max_iter=1000)
+    model.fit(inputs(train), (train["y"].to_numpy() >= 0.5).astype(int))
+    return model.predict_proba(inputs(test))[:, 1]

@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { FileSearch, History, RefreshCw, Sparkles } from "lucide-react";
+import { FileSearch, History, PencilLine, RefreshCw, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ConfirmReadings, pagesToConfirm } from "./exam-confirm";
 import { ExamFilePicker } from "./exam-files";
-import { ExamResult, ExamStatus, formatPoints } from "./exam-result";
+import { ExamResult, ExamStatus } from "./exam-result";
 import { examApi, type Submission, type SubmissionSummary } from "../services/exam-api";
 import { useGradingWatch } from "../services/use-grading-watch";
 
@@ -12,12 +13,17 @@ export function PersonalExams() {
   const [exam, setExam] = useState<File[]>([]);
   const [answer, setAnswer] = useState<File[]>([]);
   const [official, setOfficial] = useState<File[]>([]);
+  // Work on separate sheets, or done on the question paper itself.
+  const [mode, setMode] = useState<"separate" | "on_paper">("separate");
+  const [combined, setCombined] = useState<File[]>([]);
   const [result, setResult] = useState<Submission | null>(null);
   const [history, setHistory] = useState<SubmissionSummary[] | null>(null);
   const [busy, setBusy] = useState<"grade" | "history" | "retry" | null>(null);
   const [error, setError] = useState("");
   const [historyError, setHistoryError] = useState("");
   const [retryError, setRetryError] = useState("");
+  // "Sửa bản đọc và chấm lại" is open.
+  const [editing, setEditing] = useState(false);
 
   useEffect(() => {
     let current = true;
@@ -37,14 +43,24 @@ export function PersonalExams() {
     setHistory((previous) => previous?.map((item) => item.id === next.id ? next : item) ?? null);
   });
 
+  // A new version of the open submission (regraded, readings confirmed).
+  function updated(next: Submission) {
+    setResult(next);
+    setHistory((previous) => previous?.map((item) => item.id === next.id ? next : item) ?? null);
+    setEditing(false);
+  }
+
   async function grade(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy("grade");
     setError("");
     setRetryError("");
     try {
-      const submission = await examApi.personal(exam, answer, official);
+      const submission = mode === "on_paper"
+        ? await examApi.personal([], [], official, combined)
+        : await examApi.personal(exam, answer, official);
       setResult(submission);
+      setEditing(false);
       setHistory((previous) => [submission, ...(previous ?? [])]);
       setHistoryError("");
     } catch (err) {
@@ -60,6 +76,7 @@ export function PersonalExams() {
     setRetryError("");
     try {
       setResult(await examApi.submission(id));
+      setEditing(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Không tải được kết quả.");
     } finally {
@@ -71,9 +88,7 @@ export function PersonalExams() {
     setBusy("retry");
     setRetryError("");
     try {
-      const updated = await examApi.regradePersonal(submission);
-      setResult(updated);
-      setHistory((previous) => previous?.map((item) => item.id === updated.id ? updated : item) ?? null);
+      updated(await examApi.regradePersonal(submission));
     } catch (err) {
       setRetryError(err instanceof Error ? err.message : "Chưa chấm lại được bài.");
     } finally {
@@ -87,10 +102,33 @@ export function PersonalExams() {
         <section className="panel">
           <h2>Bài cần chấm</h2>
           <form onSubmit={grade} className="space-y-3">
-            <ExamFilePicker label="Đề thi" tone="cover-cyan" files={exam} onChange={setExam} disabled={!!busy} />
-            <ExamFilePicker label="Bài làm" tone="cover-violet" files={answer} onChange={setAnswer} disabled={!!busy} />
+            <fieldset className="space-y-2" disabled={!!busy}>
+              <legend className="mb-2 text-sm font-semibold">Bạn nộp bài kiểu nào?</legend>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {([
+                  ["separate", "Đề và bài làm riêng", "Ảnh/tệp đề và bài làm khác nhau"],
+                  ["on_paper", "Làm ngay trên đề", "Mỗi ảnh có cả đề và bài làm"],
+                ] as const).map(([value, title, note]) => (
+                  <label key={value} className={`flex cursor-pointer items-start gap-2 rounded-xl border p-3 ${mode === value ? "border-[var(--accent)] bg-[var(--accent-soft)]" : ""}`}>
+                    <input type="radio" name="exam-mode" className="mt-1" checked={mode === value} onChange={() => setMode(value)} />
+                    <span><b className="block text-sm">{title}</b><small className="meta">{note}</small></span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            {mode === "separate" ? (
+              <>
+                <ExamFilePicker label="Đề thi" tone="cover-cyan" files={exam} onChange={setExam} disabled={!!busy} />
+                <ExamFilePicker label="Bài làm" tone="cover-violet" files={answer} onChange={setAnswer} disabled={!!busy} />
+              </>
+            ) : (
+              <ExamFilePicker label="Ảnh có cả đề và bài làm" tone="cover-violet" files={combined} onChange={setCombined} disabled={!!busy} />
+            )}
             <ExamFilePicker label="Đáp án hoặc barem chính thức" tone="cover-amber" files={official} onChange={setOfficial} optional disabled={!!busy} />
-            <Button type="submit" disabled={!!busy || !exam.length || !answer.length} className="w-full">
+            <Button
+              type="submit" className="w-full"
+              disabled={!!busy || (mode === "separate" ? !exam.length || !answer.length : !combined.length)}
+            >
               <Sparkles aria-hidden /> {busy === "grade" ? "Đang tải bài lên…" : "Nhận diện và chấm bài"}
             </Button>
           </form>
@@ -112,8 +150,8 @@ export function PersonalExams() {
                 >
                   <span className="grow">
                     <span className="title">{new Date(item.created_at + (item.created_at.endsWith("Z") ? "" : "Z")).toLocaleString("vi-VN")}</span>
-                    {item.ai_total !== null && item.max_total !== null ? (
-                      <span className="sub2">{formatPoints(item.ai_total)} / {formatPoints(item.max_total)} điểm</span>
+                    {item.correct_count != null && item.question_count != null ? (
+                      <span className="sub2">{item.correct_count}/{item.question_count} câu đúng</span>
                     ) : null}
                   </span>
                   <ExamStatus state={item.state} />
@@ -135,7 +173,24 @@ export function PersonalExams() {
                 {retryError ? <p role="alert" className="error-box mt-2">{retryError}</p> : null}
               </div>
             ) : null}
+            {result.state === "awaiting_review" ? (
+              <ConfirmReadings key={`${result.id}-${result.revision}`} submission={result} mode="review" disabled={!!busy} onUpdated={updated} />
+            ) : result.state !== "grading" && !editing && pagesToConfirm(result.analysis.pages, "unsure").length ? (
+              <ConfirmReadings key={`${result.id}-${result.revision}`} submission={result} mode="unsure" disabled={!!busy} onUpdated={updated} />
+            ) : null}
             <ExamResult result={result} />
+            {(result.state === "graded" || result.state === "needs_review") && result.analysis.pages.length ? (
+              editing ? (
+                <ConfirmReadings
+                  key={`${result.id}-${result.revision}-all`} submission={result} mode="edit" disabled={!!busy}
+                  onUpdated={updated} onCancel={() => setEditing(false)}
+                />
+              ) : (
+                <Button type="button" variant="outline" disabled={!!busy} onClick={() => setEditing(true)}>
+                  <PencilLine aria-hidden /> Sửa bản đọc và chấm lại
+                </Button>
+              )
+            ) : null}
           </div>
         ) : (
           <div className="empty">

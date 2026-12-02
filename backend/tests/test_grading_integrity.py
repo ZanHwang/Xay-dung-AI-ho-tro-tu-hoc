@@ -190,7 +190,7 @@ async def test_unscored_official_solution_can_grade_using_default_ten(monkeypatc
     ])
     assert result.state == 'graded' and result.total == result.max_total == 10
     assert result.grades[0].source == 'official'
-    assert 'tạm dùng tổng 10 điểm' in result.reason
+    assert 'điểm' not in result.reason  # no score is talked about (02/12/2026)
 
 
 def test_one_unknown_weight_can_be_deduced_from_a_printed_total():
@@ -252,7 +252,7 @@ async def test_valid_question_grade_survives_another_questions_failure(monkeypat
         # Deliberately reverse the order: alignment must use question IDs.
         return [RecognizedAnswer(id=qid, status='answered', text=f'answer-{qid}') for qid in ['2', '1']]
 
-    async def build_keys(data):
+    async def build_keys(data, held=None, evidence=None):
         return {q.id: (GradingKey(id=q.id, solution='Solution', rubric=[{'label': 'Criterion', 'max_points': q.max_points}]), 'ai') for q in questions}
 
     async def grade(q, answer, key, source, limiter):

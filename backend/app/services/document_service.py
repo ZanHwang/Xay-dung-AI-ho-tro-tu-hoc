@@ -20,7 +20,7 @@ from app.ai.errors import AIAccountError
 from app.ai.figures import scanned_page_figure
 from app.ai.qdrant_store import qdrant_store
 from app.ai.vision import (
-    CAPTION_PROMPT_VERSION, FIGURE_LINE, OCR_PROMPT_VERSION, caption_figure, ocr_page,
+    CAPTION_PROMPT_VERSION, FIGURE_LINE, OCR_PROMPT_VERSION, OcrText, caption_figure, ocr_page,
 )
 
 log = logging.getLogger(__name__)
@@ -123,6 +123,9 @@ class PdfResult:
         self.figures: List[Optional[str]] = []  # parallel to chunks
         self.ocr_total = 0
         self.ocr_failed = 0
+        # Scanned pages whose OCR stopped at the output cap: their text is
+        # kept, but the end of the page may be missing.
+        self.ocr_truncated = 0
         self.figure_total = 0
         self.figure_failed = 0
 
@@ -132,14 +135,19 @@ class PdfResult:
 
     def problem(self) -> Optional[str]:
         """The notice shown on the document when something could not be read."""
+        notices = []
         parts = []
         if self.ocr_failed:
             parts.append(f"{self.ocr_failed}/{self.ocr_total} trang scan")
         if self.figure_failed:
             parts.append(f"{self.figure_failed}/{self.figure_total} hình")
-        if not parts:
-            return None
-        return f"Không đọc được {' và '.join(parts)}. Bấm Xử lý lại để thử phần còn thiếu."
+        if parts:
+            notices.append(f"Không đọc được {' và '.join(parts)}. Bấm Xử lý lại để thử phần còn thiếu.")
+        if self.ocr_truncated:
+            notices.append(
+                f"{self.ocr_truncated}/{self.ocr_total} trang scan quá dài, có thể thiếu phần cuối trang."
+            )
+        return " ".join(notices) or None
 
 
 class RunCache:
@@ -158,7 +166,11 @@ class RunCache:
     def __init__(self, user_id: UUID, document_id: UUID, data: Optional[dict] = None) -> None:
         self.key = run_cache_key(user_id, document_id)
         data = data or {}
-        self._ocr: Dict[str, str] = data.get("ocr", {}) if data.get("ocr_version") == OCR_PROMPT_VERSION else {}
+        same_ocr = data.get("ocr_version") == OCR_PROMPT_VERSION
+        self._ocr: Dict[str, str] = data.get("ocr", {}) if same_ocr else {}
+        # Pages whose OCR hit the output cap (kept so a rerun, which reuses the
+        # text, still reports them).
+        self._truncated: set = set(data.get("ocr_truncated", [])) if same_ocr else set()
         self._captions: Dict[str, str] = (
             data.get("captions", {}) if data.get("caption_version") == CAPTION_PROMPT_VERSION else {}
         )
@@ -173,14 +185,21 @@ class RunCache:
             data = None
         return cls(user_id, document_id, data if isinstance(data, dict) else None)
 
-    def ocr(self, page_no: int) -> Optional[str]:
-        return self._ocr.get(str(page_no))
+    def ocr(self, page_no: int) -> Optional[OcrText]:
+        text = self._ocr.get(str(page_no))
+        if text is None:
+            return None
+        return OcrText(text, truncated=str(page_no) in self._truncated)
 
     def caption(self, digest: str) -> Optional[str]:
         return self._captions.get(digest)
 
     async def set_ocr(self, page_no: int, text: str) -> None:
-        self._ocr[str(page_no)] = text
+        self._ocr[str(page_no)] = str(text)
+        if getattr(text, "truncated", False):
+            self._truncated.add(str(page_no))
+        else:
+            self._truncated.discard(str(page_no))
         await self._changed()
 
     async def set_caption(self, digest: str, caption: str) -> None:
@@ -198,7 +217,7 @@ class RunCache:
             return
         self._unsaved = 0
         body = json.dumps({
-            "ocr_version": OCR_PROMPT_VERSION, "ocr": self._ocr,
+            "ocr_version": OCR_PROMPT_VERSION, "ocr": self._ocr, "ocr_truncated": sorted(self._truncated),
             "caption_version": CAPTION_PROMPT_VERSION, "captions": self._captions,
         }, ensure_ascii=False).encode("utf-8")
         try:
@@ -533,8 +552,14 @@ class DocumentService:
         limit = asyncio.Semaphore(max(1, settings.vision_concurrency))
         result = PdfResult()
 
-        # 1. OCR of scan-only pages (no text layer at all).
-        scanned = [page_no for page_no, text, needs_ocr in pages if not text and needs_ocr]
+        # 1. OCR of scanned pages: no text layer at all, or a thin one on a
+        # page that is mostly one picture (a scanner's stamped page number or
+        # header). A thin-text slide is not OCR'd - its figures are captioned.
+        thin = {page_no: text for page_no, text, needs_ocr in pages if needs_ocr}
+        scanned = [
+            page_no for page_no, text in thin.items()
+            if await run_in_threadpool(pdf.is_scan, page_no, text)
+        ]
         if scanned:
             if self._set_status(document_id, user_id, DocumentStatus.OCR_PROCESSING) is None:
                 raise _DocumentGone()
@@ -557,16 +582,22 @@ class DocumentService:
         ocr_texts = dict(zip(scanned, await _all(read_page(p) for p in scanned)))
         result.ocr_total = len(scanned)
         result.ocr_failed = sum(1 for text in ocr_texts.values() if text is None)
+        result.ocr_truncated = sum(1 for text in ocr_texts.values() if getattr(text, "truncated", False))
 
         text_parts: List[str] = []
         figure_pages = set()
         for page_no, text, _ in pages:
-            if text:
-                text_parts.append(f"[Trang {page_no}]\n{text}")
-            elif ocr_texts.get(page_no):
-                text_parts.append(f"[Trang {page_no}]\n{ocr_texts[page_no]}")
-                if FIGURE_LINE in ocr_texts[page_no]:
+            read = ocr_texts.get(page_no)
+            if read:
+                # A scanned page: the OCR text (it includes whatever the
+                # thin text layer had).
+                text_parts.append(f"[Trang {page_no}]\n{read}")
+                if FIGURE_LINE in read:
                     figure_pages.add(page_no)
+            elif text:
+                # A text page - or a scanned one whose OCR failed: its thin
+                # text layer is better than nothing (still counted as failed).
+                text_parts.append(f"[Trang {page_no}]\n{text}")
         result.chunks = await run_in_threadpool(chunk_text, "\n\n".join(text_parts))
         result.figures = [_scanned_figure(chunk, figure_pages) for chunk in result.chunks]
 

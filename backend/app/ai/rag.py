@@ -2,7 +2,17 @@ from typing import List, Optional, Dict, Any
 from uuid import UUID
 import asyncio
 import re
+import logging
+
+from app.ai.hybrid import KeywordIndex, rrf_merge
 from app.ai.qdrant_store import qdrant_store
+from app.ai.rerank import rerank
+from app.config import settings
+
+log = logging.getLogger(__name__)
+# A chunk found only by keywords joins the answer when it is among this many
+# strongest keyword matches (an exact rare term), never a weak keyword match.
+KEYWORD_ONLY_TOP = 3
 
 
 class RAGPipeline:
@@ -40,22 +50,56 @@ class RAGPipeline:
         score_threshold: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Search for relevant document chunks in Qdrant.
-
-        Results are already similarity-ranked, so no separate rerank step
-        (or dependency on the AI worker) is required.
+        Search for relevant document chunks: vector or hybrid search, then -
+        when RAG_RERANK is on - the first rag_rerank_pool candidates reordered
+        by gpt-4o-mini (B6).
         """
-        results = await qdrant_store.search(
-            query=query,
-            user_id=user_id,
-            document_ids=document_ids,
-            limit=limit,
-            score_threshold=score_threshold,
-        )
+        if not settings.rag_rerank:
+            return await self._candidates(query, user_id, document_ids, limit, score_threshold)
+        pool = max(limit, settings.rag_rerank_pool)
+        candidates = await self._candidates(query, user_id, document_ids, pool, score_threshold)
+        return await rerank(query, candidates, limit)
 
-        # Qdrant can return points from documents that no longer exist (a
-        # fast delete race); keep the list, downstream filtering is cheap.
-        return [r for r in results if r.get("content")]
+    async def _candidates(
+        self,
+        query: str,
+        user_id: UUID,
+        document_ids: Optional[List[UUID]],
+        limit: int,
+        score_threshold: Optional[float],
+    ) -> List[Dict[str, Any]]:
+        if not settings.rag_hybrid:
+            results = await qdrant_store.search(
+                query=query,
+                user_id=user_id,
+                document_ids=document_ids,
+                limit=limit,
+                score_threshold=score_threshold,
+            )
+            # Qdrant can return points from documents that no longer exist (a
+            # fast delete race); keep the list, downstream filtering is cheap.
+            return [r for r in results if r.get("content")]
+        # Hybrid (H9): vector and BM25 rankings of a wider pool, merged by RRF.
+        pool = max(limit * 3, 15)
+        key = (str(user_id), tuple(sorted(str(d) for d in document_ids)) if document_ids else None)
+        vector, index = await asyncio.gather(
+            qdrant_store.search(query=query, user_id=user_id, document_ids=document_ids,
+                                limit=pool, score_threshold=score_threshold),
+            KeywordIndex.of(key, lambda: qdrant_store.keyword_chunks(user_id, document_ids)),
+            return_exceptions=True,
+        )
+        if isinstance(vector, BaseException):
+            raise vector
+        vector = [r for r in vector if r.get("content")]
+        if isinstance(index, BaseException):
+            log.warning("Keyword search unavailable, vector search only: %s", index)
+            return vector[:limit]
+        keyword = index.ranking(query, pool)
+        found = {r["id"]: r for r in vector}
+        for chunk in keyword[:KEYWORD_ONLY_TOP]:
+            found.setdefault(chunk["id"], {**chunk, "score": float(score_threshold or 0.0), "keyword_only": True})
+        order = rrf_merge([[r["id"] for r in vector], [c["id"] for c in keyword]], k=settings.rag_rrf_k)
+        return [found[i] for i in order if i in found][:limit]
 
     async def search_followup(
         self,

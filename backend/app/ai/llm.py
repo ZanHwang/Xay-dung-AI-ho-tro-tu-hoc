@@ -276,7 +276,7 @@ class LLMManager:
         scope = subject or topic
         prompt = f"""Tạo {num_questions} câu hỏi trắc nghiệm mới về phạm vi: {topic} (môn: {scope})
 Độ khó: {difficulty}
-Mỗi câu hỏi có 4 đáp án, chỉ 1 đáp án đúng.
+Mỗi câu hỏi có 4 đáp án, chỉ 1 đáp án đúng. Phần giải thích nêu nội dung đáp án đúng, không gọi theo chữ cái A/B/C/D.
 Câu hỏi phải khác nhau về nội dung; tuyệt đối không lặp lại các câu dưới đây (nếu có):
 {chr(10).join('- ' + e for e in (excluded or [])) if excluded else '(chưa có câu trước)'}
 Trả lời theo format JSON như sau:

@@ -49,13 +49,30 @@ class Settings(BaseSettings):
     # figure inspection). Must support images - gpt-4o-mini does, and it is
     # the cheapest vision-capable model in the GPT-4o family.
     vision_model: str = "gpt-4o-mini"
+    # OCR of scanned document pages only (vision.ocr_page). Measured 02/12/2026
+    # on 10 number-rich pages (grading_eval/ocr_docs.py): gpt-4o misread 3,2%
+    # of the numbers and lost 9,7% of the words, gpt-4o-mini 6,5% and 16,7%;
+    # gpt-4o was also faster (7 s vs 13 s a page) at about 0,013 USD a page.
+    ocr_model: str = "gpt-4o"
     # Exam grading's own model (reading photos of exams and handwriting, then
     # grading). Measured 01/12/2026 on two handwritten sets: gpt-4o-mini read
     # 9,5 m as 0,5 m and dropped words from an answer (no score possible);
     # gpt-4o read both right, 3-4x faster, about 0,033 USD a submission.
     exam_vision_model: str = "gpt-4o"
+    # Cost step C2 (02/12/2026): each exam page is first read by this cheaper
+    # model; only a page it is unsure of is read again by exam_vision_model.
+    # The learner checks every reading before grading. "" = read with
+    # exam_vision_model straight away.
+    exam_read_model: str = "gpt-4o-mini"
+    # B5 (A/B measurement): model matching the answers to the questions (text
+    # only). "" = exam_vision_model.
+    exam_match_model: str = ""
     # Prefer image OCR for exam uploads, retaining selectable PDF text as a fallback.
     exam_handwriting_enabled: bool = True
+    # Read each page once, then wait for the learner to check / correct the
+    # readings beside the photos ("awaiting_review") before grading. Off:
+    # read and grade in one go (the evaluation tools and older tests).
+    exam_review_before_grading: bool = True
     # How many OCR / figure-caption calls one document runs at once. The
     # account allows 2,000,000 tokens/minute; one scanned page is ~37,000 with
     # gpt-4o-mini, so 4 at a time stays under it while leaving room for chat.
@@ -84,6 +101,20 @@ class Settings(BaseSettings):
     # text-embedding-3-small: relevant questions mostly score 0.35-0.67,
     # clearly unrelated ones 0.15-0.21 ("thủ đô của Pháp" on a lecture).
     rag_score_threshold: float = 0.3
+    # Hybrid search (H9, research/rag_eval): the vector search's chunks and a
+    # BM25 keyword search's, merged by Reciprocal Rank Fusion (k = rag_rrf_k).
+    # Off: the vector search alone, as before.
+    rag_hybrid: bool = True
+    rag_rrf_k: int = 60
+    # B6: gpt-4o-mini reorders the first rag_rerank_pool candidates. Off until
+    # research/rag_eval shows it helps (owner's choice 02/12/2026).
+    rag_rerank: bool = False
+    rag_rerank_pool: int = 12
+    # Reviews (H10): half-life regression weights trained by
+    # research/forgetting/run_experiment.py; defaults in forgetting.py until
+    # the file is there. "ladder" = the old fixed ladder.
+    hlr_weights_path: str = "hlr_weights.json"
+    review_model: str = "hlr"
 
     class Config:
         env_file = ".env"

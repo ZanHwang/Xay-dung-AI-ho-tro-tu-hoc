@@ -235,6 +235,36 @@ class QdrantStore:
         chunks.sort(key=lambda chunk: chunk["chunk_index"])
         return chunks
 
+    async def keyword_chunks(self, user_id: UUID, document_ids: Optional[List[UUID]] = None) -> List[Dict[str, Any]]:
+        """Every text chunk of a user's documents (or of the given ones), for
+        the keyword (BM25) half of the hybrid search."""
+        conditions = [models.FieldCondition(key="user_id", match=models.MatchValue(value=str(user_id)))]
+        if document_ids:
+            conditions.append(models.FieldCondition(
+                key="document_id", match=models.MatchAny(any=[str(doc_id) for doc_id in document_ids]),
+            ))
+        chunks: List[Dict[str, Any]] = []
+        offset = None
+        while True:
+            points, offset = await self._with_collection(lambda offset=offset: self.client.scroll(
+                collection_name=self.collection, scroll_filter=models.Filter(must=conditions),
+                limit=256, offset=offset, with_payload=True, with_vectors=False,
+            ))
+            for point in points:
+                payload = point.payload or {}
+                if payload.get("content"):
+                    chunks.append({
+                        "id": str(point.id),
+                        "document_id": payload.get("document_id"),
+                        "document_name": payload.get("document_name"),
+                        "page": payload.get("chunk_index"),
+                        "content": payload.get("content", ""),
+                        "figure": payload.get("figure"),
+                    })
+            if offset is None:
+                break
+        return chunks
+
     async def delete_document(self, document_id: UUID, user_id: UUID) -> None:
         """Remove all chunks belonging to a document - called on document
         delete, and before re-embedding (process_document) so a re-run never

@@ -8,7 +8,7 @@ from typing import List, Optional, Tuple
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import desc
+from sqlalchemy import case, desc, func
 from sqlalchemy.orm import Session, selectinload
 
 from app.ai.errors import AIAccountError
@@ -17,7 +17,9 @@ from app.ai.qdrant_store import qdrant_store
 from app.ai.rag import RAGPipeline
 from app.models import Quiz, QuizAnswer, QuizDifficulty, QuizQuestion, QuizResult, Subject, Document, DocumentStatus, Review
 from app.schemas.quiz import QuizSubmit
+from app.config import settings
 from app.utils.dates import now_hcm
+from app.services.forgetting import recall, review_interval
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +42,43 @@ REVIEW_SCHEDULE = [
     timedelta(hours=1), timedelta(hours=4), timedelta(hours=24),
     timedelta(days=3), timedelta(days=7), timedelta(days=14), timedelta(days=30),
 ]
+
+
+# The generator puts the right answer mostly first: measured 02/12/2026
+# (grading_eval/quiz_verifier.py) A 27, B 9, C 11, D 1 times out of 48 -
+# always guessing "A" passed more than half. Checked questions are shuffled.
+# An option that points at other options ("Cả A và B", "Tất cả các đáp án
+# trên") depends on the order: such a question keeps its order.
+_POSITIONAL_OPTION = re.compile(
+    r"\b[A-D]\b|tất cả|cả hai|các đáp án|đáp án trên|phương án trên|đều đúng|đều sai", re.IGNORECASE
+)
+_LETTER_REFERENCE = re.compile(r"\b(đáp án|phương án|lựa chọn|chọn)\s+([A-D])\b", re.IGNORECASE)
+_SHUFFLE = random.Random()
+
+
+def shuffle_options(question: dict, rng: random.Random = _SHUFFLE) -> dict:
+    """The question with its options in a random order: correct_answer and
+    the letters named in the explanation ("đáp án B") follow their option."""
+    options = question["options"]
+    if len(options) < 2 or any(_POSITIONAL_OPTION.search(str(option)) for option in options):
+        return question
+    order = list(range(len(options)))  # order[new position] = old position
+    rng.shuffle(order)
+    new_of_old = {old: new for new, old in enumerate(order)}
+
+    def follow(match):
+        old = ord(match.group(2).upper()) - ord("A")
+        if old >= len(options):
+            return match.group(0)
+        return f"{match.group(1)} {chr(ord('A') + new_of_old[old])}"
+
+    explanation = question.get("explanation")
+    return {
+        **question,
+        "options": [options[old] for old in order],
+        "correct_answer": new_of_old[question["correct_answer"]],
+        "explanation": _LETTER_REFERENCE.sub(follow, explanation) if explanation else explanation,
+    }
 
 
 class QuizService:
@@ -219,6 +258,53 @@ class QuizService:
 
         return result
 
+    def _answer_history(self, user_id: UUID, question_ids: list) -> dict:
+        """(times right, times wrong) of each question for this learner, the
+        answers being submitted now included."""
+        self.db.flush()
+        rows = (
+            self.db.query(
+                QuizAnswer.question_id,
+                func.sum(case((QuizAnswer.is_correct.is_(True), 1), else_=0)),
+                func.count(QuizAnswer.id),
+            )
+            .join(QuizResult, QuizResult.id == QuizAnswer.quiz_result_id)
+            .filter(QuizResult.user_id == user_id, QuizAnswer.question_id.in_(question_ids))
+            .group_by(QuizAnswer.question_id)
+            .all()
+        )
+        return {question_id: (int(right or 0), int(total) - int(right or 0)) for question_id, right, total in rows}
+
+    def mastery(self, user_id: UUID, subject_id: Optional[UUID] = None) -> list:
+        """Mức nắm chủ đề (H10): for each topic, the mean chance (forgetting
+        model) that the learner still recalls its questions now, weakest first."""
+        query = (
+            self.db.query(Review, QuizQuestion.topic)
+            .join(QuizQuestion, QuizQuestion.id == Review.question_id)
+            .filter(Review.user_id == user_id)
+        )
+        if subject_id is not None:
+            query = query.join(Quiz, Quiz.id == QuizQuestion.quiz_id).filter(Quiz.subject_id == subject_id)
+        rows = query.all()
+        if not rows:
+            return []
+        history = self._answer_history(user_id, [review.question_id for review, _ in rows])
+        now = now_hcm()
+        topics: dict = {}
+        for review, topic in rows:
+            right, wrong = history.get(review.question_id, (1 if review.last_correct else 0, 0 if review.last_correct else 1))
+            # updated_at / created_at are UTC (datetime.utcnow), unlike next_review
+            seen = review.updated_at or review.created_at or datetime.utcnow()
+            days = max((datetime.utcnow() - seen).total_seconds(), 0) / 86400
+            item = topics.setdefault((topic or "Chưa có chủ đề").strip(), {"recall": [], "due": 0})
+            item["recall"].append(recall(right, wrong, days))
+            item["due"] += 1 if review.next_review <= now else 0
+        out = [{
+            "topic": topic, "mastery": round(sum(v["recall"]) / len(v["recall"]), 3),
+            "questions": len(v["recall"]), "due": v["due"],
+        } for topic, v in topics.items()]
+        return sorted(out, key=lambda item: (item["mastery"], item["topic"]))
+
     def _schedule_reviews(self, user_id: UUID, pairs: List[Tuple[QuizQuestion, bool]]) -> None:
         """Spaced-repetition schedule (graduated ladder - see REVIEW_SCHEDULE):
         a correct answer advances one stage, a wrong answer at ANY stage resets
@@ -256,13 +342,23 @@ class QuizService:
         }
 
         last_stage = len(REVIEW_SCHEDULE) - 1
+        # H10: with the forgetting model the wait comes from how often this
+        # learner got the question right / wrong (this answer included);
+        # "ladder" keeps the fixed ladder.
+        history = self._answer_history(user_id, list(by_question)) if settings.review_model == "hlr" else {}
+
+        def wait(question_id, stage: int) -> timedelta:
+            if question_id in history:
+                return review_interval(*history[question_id])
+            return REVIEW_SCHEDULE[stage]
+
         for question_id, is_correct in by_question.items():
             row = existing.get(question_id)
             if not row:
                 self.db.add(Review(
                     question_id=question_id,
                     user_id=user_id,
-                    next_review=now + REVIEW_SCHEDULE[0],
+                    next_review=now + wait(question_id, 0),
                     stage=0,
                     last_correct=is_correct,
                 ))
@@ -270,10 +366,10 @@ class QuizService:
             row.last_correct = is_correct
             if not is_correct:
                 row.stage = 0
-                row.next_review = now + REVIEW_SCHEDULE[0]
+                row.next_review = now + wait(question_id, 0)
             elif now >= row.next_review:
                 row.stage = min(row.stage + 1, last_stage)
-                row.next_review = now + REVIEW_SCHEDULE[row.stage]
+                row.next_review = now + wait(question_id, row.stage)
             # else: correct but tested early - leave stage/next_review as is.
         self.db.commit()
 
@@ -564,7 +660,7 @@ class QuizService:
         if not candidates:
             return []
         verdicts = await llm_manager.verify_quiz_questions(subject.name, topic, candidates, context)
-        return [q for q, verdict in zip(candidates, verdicts) if verdict.get("ok")][:count]
+        return [shuffle_options(q) for q, verdict in zip(candidates, verdicts) if verdict.get("ok")][:count]
 
     @staticmethod
     def _normalize_correct(raw: int, option_count: int) -> int:

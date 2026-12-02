@@ -50,21 +50,19 @@ async def test_question_structure_extraction_cannot_change_an_original_number(mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('values,readable', [(['0,5', '9,5', '9.5'], True), (['9,5', '9.5'], True), (['0,5', '8,5', '9,5'], False)])
-async def test_confident_image_ocr_must_agree_on_the_printed_numbers(monkeypatch, values, readable):
+async def test_a_confident_image_reading_is_taken_after_one_call_as_it_was_read(monkeypatch):
+    # One reading per page (02/12/2026): a misread number (9,5 -> 0,5) is not
+    # caught by reading again any more; the learner sees the reading beside
+    # the photo and corrects it before grading.
     monkeypatch.setattr(settings, 'exam_handwriting_enabled', True)
     calls = []
 
     async def model(prompt, image=None):
         calls.append(prompt)
-        value = values[len(calls) - 1]
-        return json.dumps({'readable': True, 'verification': 'verified', 'text': STATEMENT.replace('9,5', value)})
+        return json.dumps({'readable': True, 'text': STATEMENT.replace('9,5', '0,5')})
 
     monkeypatch.setattr(grading, 'exam_json', model)
     page, = await grading.read_pages([ExamPage('exam', 'exam.jpg', 1, b'image')], asyncio.Semaphore(1))
-    assert len(calls) == len(values) and page.readable == readable
+    assert len(calls) == 1 and page.readable
     assert page.ocr_version == grading.EXAM_OCR_VERSION
-    if readable:
-        assert '9,5' in page.text or '9.5' in page.text
-    else:
-        assert 'chưa thống nhất' in page.reading_note
+    assert page.text == STATEMENT.replace('9,5', '0,5') and not page.disputes

@@ -11,12 +11,13 @@ so an unavailable AI provider is not reported as an unreadable student file.
 """
 import asyncio
 import base64
+import contextvars
 import unicodedata
 from typing import Optional
 
 import httpx
 
-from app.ai.errors import AIAccountError, AIServiceError, account_error
+from app.ai.errors import AIAccountError, AIServiceError, AITruncatedError, account_error
 from app.ai.llm import _http
 from app.config import settings
 
@@ -43,7 +44,26 @@ FIGURE_LINE = "[Hình:"
 
 # Bump when the prompt changes: results stored by an older prompt are then
 # read again instead of reused (document_service, cache.json).
-OCR_PROMPT_VERSION = 2
+# 3: the output cap rose from 1 500 to OCR_TOKENS - pages read under the old
+# cap may have lost their end, so they are read again.
+OCR_PROMPT_VERSION = 3
+
+# Output cap of one scanned-page OCR. A full A4 page of Vietnamese text with
+# formulas can pass 1 500 tokens; the old cap cut such pages off silently.
+OCR_TOKENS = 4000
+
+
+class OcrText(str):
+    """The text of one OCR'd page. `truncated`: the model stopped at
+    OCR_TOKENS, so the end of the page may be missing (the text read so far
+    is still kept). A plain str elsewhere."""
+
+    truncated: bool = False
+
+    def __new__(cls, text: str, truncated: bool = False) -> "OcrText":
+        obj = super().__new__(cls, text)
+        obj.truncated = truncated
+        return obj
 
 CAPTION_PROMPT = (
     "Mô tả chi tiết hình/biểu đồ này để một hệ thống AI có thể trả lời câu hỏi về nó: "
@@ -131,10 +151,18 @@ async def _call(
     raise_account_errors: bool = False,
     detail: Optional[str] = None,
     model: Optional[str] = None,
-) -> Optional[str]:
+    raise_truncated: bool = False,
+    temperature: float = 0.1,
+    with_finish: bool = False,
+):
     """One vision/text call, retried on transient errors. Returns the text,
     or None on failure. With `raise_account_errors`, an exhausted quota or a
-    bad key raises AIAccountError instead of returning None."""
+    bad key raises AIAccountError instead of returning None. With
+    `raise_truncated`, a structured answer cut at max_tokens raises
+    AITruncatedError (the input made the model run on) instead of None.
+    With `with_finish` (plain-text calls), returns (text, finish_reason)
+    instead of the text, so the caller can tell an answer cut at max_tokens
+    ("length") from a complete one."""
     api_key = settings.openai_api_key
     if not api_key:
         if raise_account_errors:
@@ -155,7 +183,7 @@ async def _call(
     payload = {
         "model": model or settings.vision_model,
         "messages": [{"role": "user", "content": content}],
-        "temperature": 0.1,
+        "temperature": temperature,
         "max_tokens": max_tokens,
     }
     if structured:
@@ -193,26 +221,55 @@ async def _call(
         return None
     try:
         choice = response.json()["choices"][0]
+        if structured and choice.get("finish_reason") == "length" and raise_truncated:
+            raise AITruncatedError(f"Câu trả lời của AI dài quá {max_tokens} token và bị cắt.")
         if structured and choice.get("finish_reason") != "stop":
             return None
+        if with_finish:
+            return choice["message"]["content"], choice.get("finish_reason")
         return choice["message"]["content"]
     except (KeyError, IndexError, ValueError):
         return None
 
 
+# Output cap of exam calls. A page reading sets a lower one for its own task
+# (exam_grading.read_pages): a page fits in ~1 500 tokens, and a reading that
+# runs on (repeating itself) is then stopped early instead of at 12 000.
+EXAM_TOKENS: contextvars.ContextVar[int] = contextvars.ContextVar("exam_tokens", default=12000)
+# Model of exam calls when not the default exam_vision_model (a page reading
+# tries a cheaper one first - exam_grading.read_pages).
+EXAM_MODEL: contextvars.ContextVar[str] = contextvars.ContextVar("exam_model", default="")
+
+
 async def exam_json(prompt: str, image: bytes | None = None) -> str:
+    """Raises AITruncatedError when the answer runs past the cap."""
     response = await _call(
-        prompt, image, "image/jpeg", max_tokens=12000, structured=True, raise_account_errors=True,
-        model=settings.exam_vision_model,
+        prompt, image, "image/jpeg", max_tokens=EXAM_TOKENS.get(), structured=True, raise_account_errors=True,
+        model=EXAM_MODEL.get() or settings.exam_vision_model, raise_truncated=True,
+        # the same photo must give the same reading / structure / key every
+        # time (bo-4 02/12/2026: one run took the paper as complete, the next not)
+        temperature=0.0,
     )
     if response is None:
         raise AIServiceError("Dịch vụ AI chưa phản hồi hợp lệ để đọc và chấm bài. Hãy thử lại sau.")
     return response
 
 
-async def ocr_page(page_png: bytes) -> Optional[str]:
-    """Transcribe a scanned page image to plain text (math as LaTeX)."""
-    return await _call(OCR_PROMPT, page_png, max_tokens=1500, raise_account_errors=True)
+async def ocr_page(page_png: bytes) -> Optional[OcrText]:
+    """Transcribe a scanned page image to plain text (math as LaTeX).
+
+    None when the page could not be read. An answer cut at OCR_TOKENS is
+    kept, marked `truncated` (see OcrText) so the document can say so."""
+    result = await _call(
+        OCR_PROMPT, page_png, max_tokens=OCR_TOKENS, raise_account_errors=True, model=settings.ocr_model,
+        with_finish=True,
+    )
+    if result is None:
+        return None
+    text, finish = result
+    if text is None:
+        return None
+    return OcrText(text, truncated=finish == "length")
 
 
 async def transcribe_chat_image(image: bytes, mime: str) -> Optional[str]:

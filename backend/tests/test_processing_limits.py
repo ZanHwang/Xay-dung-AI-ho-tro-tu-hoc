@@ -74,6 +74,23 @@ def test_ocr_stops_at_once_when_the_quota_is_gone(monkeypatch):
     assert len(state["requests"]) == 1
 
 
+def test_ocr_asks_for_room_for_a_full_page(monkeypatch):
+    state = openai(monkeypatch, vision, [OCR_OK])
+
+    text = asyncio.run(vision.ocr_page(b"png"))
+
+    assert json.loads(state["requests"][0].content)["max_tokens"] == vision.OCR_TOKENS == 4000
+    assert text == "chữ đọc được" and text.truncated is False
+
+
+def test_ocr_cut_at_the_cap_is_kept_and_marked(monkeypatch):
+    openai(monkeypatch, vision, [(200, {"choices": [{"message": {"content": "nửa trang"}, "finish_reason": "length"}]})])
+
+    text = asyncio.run(vision.ocr_page(b"png"))
+
+    assert text == "nửa trang" and text.truncated is True
+
+
 def test_query_time_figure_look_just_returns_nothing_without_quota(monkeypatch):
     openai(monkeypatch, vision, [QUOTA])
 
@@ -274,11 +291,13 @@ def test_topic_detection_runs_once_while_a_page_is_polled(monkeypatch):
     assert started == [document_id]
 
 
-def test_exam_grading_uses_its_own_model_and_documents_keep_theirs(monkeypatch):
+def test_exam_grading_ocr_and_captions_each_use_their_own_model(monkeypatch):
     state = openai(monkeypatch, vision, [OCR_OK])
     monkeypatch.setattr(settings, "vision_model", "doc-model")
+    monkeypatch.setattr(settings, "ocr_model", "ocr-model")
     monkeypatch.setattr(settings, "exam_vision_model", "exam-model")
     asyncio.run(vision.ocr_page(b"png"))
     asyncio.run(vision.exam_json("Đọc bài làm", b"jpeg"))
+    asyncio.run(vision.caption_figure(b"png"))
     models = [json.loads(request.content)["model"] for request in state["requests"]]
-    assert models == ["doc-model", "exam-model"]
+    assert models == ["ocr-model", "exam-model", "doc-model"]

@@ -7,6 +7,7 @@ Scores are on a 10-point scale throughout.
 import re
 import statistics
 import unicodedata
+from collections import Counter
 from difflib import SequenceMatcher
 
 CLOSE = 0.5        # a total within this many points counts as agreeing
@@ -116,8 +117,22 @@ def numbers(text: str) -> list[str]:
 
 def number_error_rate(truth: str, read: str) -> float | None:
     """Share of the true numbers not read exactly (wrong digit, lost or
-    added sign, dropped): 1 − matched / len(truth numbers)."""
+    added sign, dropped): 1 − matched / len(truth numbers). Each true number
+    is matched with one equal number anywhere in the reading (counted as a
+    multiset), so a reader that writes a chart's values in another place
+    than the text layer does is not marked wrong for the order."""
     expected, got = numbers(truth), numbers(read)
+    if not expected:
+        return None
+    matched = sum((Counter(expected) & Counter(got)).values())
+    return round(1 - matched / len(expected), 3)
+
+
+def word_omission_rate(truth: str, read: str) -> float | None:
+    """Share of the true words (in order) missing from what was read -
+    unlike line_omission_rate it does not depend on where lines break."""
+    expected = re.findall(r"\w+", _plain(truth).casefold())
+    got = re.findall(r"\w+", _plain(read).casefold())
     if not expected:
         return None
     matched = sum(block.size for block in SequenceMatcher(a=expected, b=got, autojunk=False).get_matching_blocks())

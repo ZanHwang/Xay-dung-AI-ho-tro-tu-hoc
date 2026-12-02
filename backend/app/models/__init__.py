@@ -12,6 +12,8 @@ from app.models.topic_lesson import TopicLesson
 from app.models.chat_attachment import ChatAttachment
 from app.models.study import DocumentStudy
 from app.models.password_reset import PasswordResetToken
+from app.models.exam_key_cache import ExamKeyCache
+from app.models.exam_mistake import ExamMistake
 
 __all__ = [
     "User",
@@ -34,4 +36,6 @@ __all__ = [
     "ChatAttachment",
     "DocumentStudy",
     "PasswordResetToken",
+    "ExamKeyCache",
+    "ExamMistake",
 ]

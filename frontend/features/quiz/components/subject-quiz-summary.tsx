@@ -15,6 +15,7 @@ import type { Subject } from "@/features/subjects/types";
 import type { Quiz } from "../types";
 import type { QuizController } from "../hooks/use-quizzes";
 import { gradeQuiz } from "../services/quiz-engine";
+import { TopicMastery } from "./topic-mastery";
 import { quizApi } from "../services/quiz-api";
 import { QuizOverlay } from "./quiz-overlay";
 import { QuizCreateDialog } from "./quiz-create-dialog";
@@ -91,6 +92,7 @@ export function SubjectQuizSummary({ subject, quizzes }: {
 
   return (
     <section aria-label="Quiz của môn">
+      <TopicMastery subjectId={subject.id} refreshKey={items.length} />
       <div className="block-head">
         <h2 className="block-title">Quiz đã tạo</h2>
         <QuizCreateDialog

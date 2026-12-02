@@ -3,24 +3,34 @@ import json
 import re
 import unicodedata
 from decimal import Decimal
-from typing import Annotated, Literal, TypeVar
+import contextvars
+import hashlib
+from typing import Annotated, Protocol, TypeVar
 
 from pydantic import BaseModel, Field, ValidationError
 from fastapi import HTTPException
 
-from app.ai.errors import AIServiceError
+from app.ai.errors import AIServiceError, AITruncatedError
 from app.config import settings
-from app.ai.vision import exam_json
+from app.ai.llm import llm_manager
+from app.ai.stage import AI_STAGE
+from app.ai.vision import EXAM_MODEL, EXAM_TOKENS, exam_json
 from app.schemas.exam import (
     AnalysisOut, Criterion, CriterionScore, GradingKey, ObservedChoice, PageReading, Points, PositivePoints, Question,
     QuestionDraft, QuestionGrade, QuestionId, QuestionReview, RecognizedAnswer, Text,
 )
 from app.services.exam_uploads import ExamPage, HANDWRITING_DISABLED_MESSAGE
+from app.services import sympy_check
 from app.services.written_exam import HEADER, NUMBER, QUESTION_LABEL, QUESTION_NUMBER, question_id, parse_numbered_written_exam
 from app.services.written_official import OfficialRubricConflict, parse_written_official
 
 CENT = Decimal("0.01")
 EXAM_OCR_VERSION = 1
+# Output cap of one page reading. Real pages took 450-1 200 tokens (02/12/2026);
+# one reading of a 6-page exam ran on to the old 12 000 cap and failed the
+# whole submission. A reading cut at this cap is retried, then the page alone
+# is marked unreadable.
+PAGE_READ_TOKENS = 4000
 Model = TypeVar("Model", bound=BaseModel)
 ExamTotalPoints = Annotated[Decimal, Field(gt=0, le=5000, decimal_places=2)]
 
@@ -33,7 +43,6 @@ class OcrResult(BaseModel):
     readable: bool = False
     text: str = Field(max_length=18000)
     reading_note: str = Field(default="", max_length=1000)
-    verification: Literal["verified", "uncertain", "incomplete"] | None = None
     choices: list[ObservedChoice] = Field(default_factory=list, max_length=50)
 
 
@@ -42,6 +51,9 @@ class ExamReading(BaseModel):
     reason: str = Field(default="", max_length=1000)
     questions: list[QuestionDraft] = Field(max_length=50)
     total_points: ExamTotalPoints | None = None
+    # Questions present but missing what is needed to solve them (a figure,
+    # a cut option): held for the learner while the others are graded.
+    unclear: list[QuestionReview] = Field(default_factory=list, max_length=50)
 
 
 class StandaloneWrittenReading(BaseModel):
@@ -74,9 +86,16 @@ class AnswerReading(BaseModel):
     answers: list[AnswerMatch] = Field(max_length=50)
 
 
+class SolvedKey(GradingKey):
+    # Optional, for a check by SymPy (sympy_check.py): the answer and each
+    # option's value as SymPy expressions.
+    sympy_answer: str = Field(default="", max_length=300)
+    sympy_options: dict[str, str] = Field(default_factory=dict, max_length=12)
+
+
 class KeyReading(BaseModel):
     complete: bool
-    keys: list[GradingKey] = Field(max_length=50)
+    keys: list[SolvedKey] = Field(max_length=50)
 
 
 class VerifiedChoice(BaseModel):
@@ -137,11 +156,28 @@ PAGE_PROMPTS = {
     ),
     "official": "Đọc nguyên văn đáp án chính thức, mã đề, lời giải, tiêu chí và điểm từng ý.",
 }
+# Work done on the question paper itself: the same photo is read once for
+# the printed questions and once for the learner's work.
+ON_PAPER_PROMPTS = {
+    "exam": (
+        " Trang này là đề in mà học sinh làm bài ngay trên đó: chỉ chép phần đề in. Bỏ qua chữ viết tay, "
+        "dấu khoanh, tô, gạch, đánh dấu và lời giải của học sinh; không coi chúng là một phần của đề."
+    ),
+    "answer": (
+        " Trang này là đề in mà học sinh làm bài ngay trên đó: chỉ chép phần học sinh viết, khoanh, tô hoặc "
+        "đánh dấu, kèm số câu in gần nhất. Không chép lại nội dung đề in, trừ chữ/số in cạnh dấu khoanh "
+        "(ghi vào option_text). Câu không có dấu làm bài nào thì ghi là bỏ trống."
+    ),
+}
 
 
 async def read_json(schema: type[Model], prompt: str, failure: str, image: bytes | None = None) -> Model:
     try:
         response = await exam_json(prompt, image)
+    except AITruncatedError as exc:
+        # The input made the model run on (a page reading that repeats
+        # itself): this input is unreadable, the service is fine.
+        raise ReviewRequired(failure) from exc
     except AIServiceError as exc:
         raise HTTPException(503, str(exc)) from exc
     if response:
@@ -247,15 +283,9 @@ def by_id(items) -> dict:
     return indexed
 
 
-def exam_number_signature(text: str) -> tuple[str, ...]:
-    # Question labels are identifiers, not measured values. Ignore their format
-    # while keeping decimal values and signs in the actual statement.
-    text = re.sub(rf"(?m)^\s*(?:{QUESTION_LABEL}\s+{QUESTION_NUMBER}\s*[:.)]?|{QUESTION_NUMBER}[.)])\s+", '', text, flags=re.IGNORECASE)
-    return tuple(str(Decimal(number.replace(',', '.')).normalize()) for number in re.findall(r"(?<![\w])[-+]?\d+(?:[.,]\d+)?", text))
-
-
 async def read_pages(pages: list[ExamPage], limiter: asyncio.Semaphore) -> list[PageReading]:
     async def read(page: ExamPage) -> PageReading:
+        EXAM_TOKENS.set(PAGE_READ_TOKENS)  # this page's own task (asyncio.gather) - other calls keep theirs
         native = PageReading(
             role=page.role, file=page.name, page=page.number, readable=True, text=page.native_text, ocr_version=EXAM_OCR_VERSION,
         ) if page.native_text else None
@@ -289,70 +319,54 @@ async def read_pages(pages: list[ExamPage], limiter: asyncio.Semaphore) -> list[
                 "đều thấy rõ. Nếu chỉ có câu thiếu dữ kiện, hoặc chưa chắc một con số trong câu cần chấm, "
                 "giữ readable=false. Không tự hoàn thiện câu bị cắt bằng kiến thức hay bằng bài làm."
             )
-        verification_prompt = (
-            f"{PAGE_PROMPTS[page.role]}\n"
-            "XÁC MINH OCR TRỰC TIẾP TỪ ẢNH. Đây là kiểm tra chữ và dữ kiện nhìn thấy, không phải giải hay chấm bài. "
-            "Đọc từng dòng trên chính ảnh, không dùng kết quả đọc trước. Chép nguyên văn chữ, con số, dấu và công thức. "
-            "Chép đủ mọi câu hoàn chỉnh nhìn thấy, giữ số thứ tự, dấu thập phân và đơn vị; không thêm câu từ kiến thức "
-            "hoặc bỏ câu rõ chỉ vì không thấy đáp án hay bài làm tương ứng. "
-            "Không sửa công thức sai của học sinh. Không đánh giá kiến thức hay mức đúng/sai của câu trả lời. "
-            "Đề không có thang điểm, không có đáp án, không bắt đầu từ câu 1 hoặc bài làm thiếu ý vẫn có thể đọc rõ. "
-            "verification=verified nếu chữ và dữ kiện của phần giữ lại đọc chắc chắn; uncertain nếu ký tự hoặc số "
-            "quan trọng bị mờ; incomplete nếu chính yêu cầu cần chấm bị cắt hoặc thiếu hình/dữ kiện được nhắc đến. "
-            "Với đề có câu đầy đủ và các mảnh câu khác ở mép ảnh, chỉ chép các câu đầy đủ vào text; nêu cụ thể "
-            "mảnh nào bị bỏ qua trong reading_note. Không suy đoán phần bị cắt. Nếu không có câu đầy đủ thì incomplete. "
-            "Không ghi một dấu [không đọc được] chung chung: nêu đúng vị trí/ký tự chưa chắc khi uncertain/incomplete. "
-            'Trả JSON {"verification":"verified","text":"bản chép từ ảnh",'
-            '"reading_note":"vị trí và lý do cụ thể nếu còn vấn đề","choices":[]}. '
-            "Chỉ dùng choices cho dấu chọn thấy rõ trong bài làm; không dùng phương án in sẵn làm đáp án."
-        )
-        numeric_reads = []
+        if page.on_paper and page.role in ON_PAPER_PROMPTS:
+            prompt += ON_PAPER_PROMPTS[page.role]
+        # ONE reading per page (owner's choice 02/12/2026): the learner sees
+        # it beside the photo and corrects it before anything is graded, so
+        # repeated readings to catch a misread number are not paid for.
+        # Cost step C2: the cheaper model reads first; a page it is unsure of
+        # (or cannot read) is read again by the stronger one.
+        def usable(result: OcrResult | None) -> bool:
+            return (result is not None and result.readable and bool(result.text.strip())
+                    and "[không đọc được]" not in result.text.lower())
+
+        async def reading(model: str) -> OcrResult | None:
+            EXAM_MODEL.set(model)
+            try:
+                async with limiter:
+                    return await read_json(OcrResult, prompt, "OCR chưa đọc được trang.", page.image)
+            except ReviewRequired:
+                return None
+
         try:
-            for attempt in range(3):
-                try:
-                    async with limiter:
-                        result = await read_json(
-                            OcrResult, prompt if not attempt else verification_prompt,
-                            "OCR chưa đọc được trang.", page.image,
-                        )
-                except ReviewRequired:
-                    if native is not None:
-                        return native
-                    if attempt:
-                        raise
-                    continue
-                confirmed = result.verification == "verified" if attempt and result.verification is not None else result.readable
-                readable = confirmed and bool(result.text.strip()) and "[không đọc được]" not in result.text.lower()
-                if not readable and native is not None:
-                    return native
-                if not readable and not attempt:
-                    continue
-                # A confident first read of an image-only exam can still change
-                # 9.5 into 0.5. Require independent agreement on its numbers.
-                if page.role == 'exam' and native is None and (not attempt or numeric_reads):
-                    signature = exam_number_signature(result.text)
-                    if readable and signature not in numeric_reads:
-                        numeric_reads.append(signature)
-                        if attempt < 2:
-                            continue
-                        readable = False
-                    elif not readable and numeric_reads and attempt < 2:
-                        continue
-                    if not readable and numeric_reads:
-                        result.reading_note = "Các lần đọc ảnh chưa thống nhất chữ số hoặc dữ kiện; cần đối chiếu ảnh gốc."
-                return PageReading(
-                    role=page.role, file=page.name, page=page.number, readable=readable, text=result.text,
-                    reading_note=result.reading_note, ocr_version=EXAM_OCR_VERSION,
-                    choices=[item for item in result.choices if item.selected_options] if page.role == "answer" else [],
-                )
-        except ReviewRequired:
-            if native is not None:
-                return native
-            return PageReading(role=page.role, file=page.name, page=page.number, readable=False, text="", ocr_version=EXAM_OCR_VERSION)
+            result = None
+            cheap = settings.exam_read_model
+            # B1: only printed pages (questions, official key) - the cheaper
+            # model misread handwriting with confidence (9,5 as 0,5, 01/12/2026),
+            # which no "unsure" flag would have caught.
+            if cheap and cheap != settings.exam_vision_model and page.role != "answer":
+                result = await reading(cheap)
+            if not usable(result):
+                result = await reading(settings.exam_vision_model)
         except HTTPException as exc:
             if exc.status_code == 503 and native is not None:
                 return native
             raise
+        finally:
+            EXAM_MODEL.set("")
+        if result is None:
+            if native is not None:
+                return native
+            return PageReading(role=page.role, file=page.name, page=page.number, readable=False, text="", ocr_version=EXAM_OCR_VERSION)
+        readable = usable(result)
+        if not readable and native is not None:
+            return native
+        return PageReading(
+            role=page.role, file=page.name, page=page.number, readable=readable, text=result.text,
+            reading_note=result.reading_note, ocr_version=EXAM_OCR_VERSION,
+            # clear choice marks of an otherwise unsure answer page still count (grade_readable_choices)
+            choices=[item for item in result.choices if item.selected_options] if page.role == "answer" else [],
+        )
 
     return list(await asyncio.gather(*(read(page) for page in pages)))
 
@@ -442,6 +456,35 @@ def question_data(questions: list[Question]) -> list[dict]:
     return [Question.model_validate(q.model_dump()).model_dump(mode="json") for q in questions]
 
 
+# Words that let one question have several right options ("chọn tất cả
+# phương án đúng", "có thể có nhiều đáp án đúng", "select all that apply").
+# "trắc nghiệm nhiều phương án lựa chọn" does NOT ("chọn" comes last).
+MULTI_SELECT = re.compile(
+    r"(?i)chọn\s+(?:tất cả|nhiều|hai|2|ba|3|các|mọi)\s+(?:các\s+)?(?:phương án|đáp án|câu trả lời|ý)"
+    r"|nhiều\s+(?:hơn\s+một\s+)?(?:phương án|đáp án)\s+đúng"
+    r"|more than one|all that apply|select (?:two|three|all)"
+)
+
+
+def unclear_options(questions: list[Question]) -> dict[str, str]:
+    """Multiple-choice questions whose reading cannot be right: two options
+    read as the very same text (a misread formula, measured on a small photo
+    02/12/2026). Such a question is held for the learner, never graded."""
+    held = {}
+    for question in questions:
+        seen: dict[str, str] = {}
+        for letter, option in question.options.items():
+            text = normalized_option(option)
+            if text and text in seen:
+                held[question.id] = (
+                    f"Câu {question.id}: phương án {seen[text]} và {letter} được đọc giống hệt nhau, có thể AI đọc đề "
+                    "chưa đúng. Hãy xem lại bản đọc đề của câu này rồi chấm lại."
+                )
+                break
+            seen.setdefault(text, letter)
+    return held
+
+
 async def read_questions(analysis: AnalysisOut) -> list[Question]:
     pages = transcripts(analysis, "exam")
     if questions := parse_numbered_written_exam(pages):
@@ -464,16 +507,31 @@ Các ý a), b), c) yêu cầu trả lời hoặc tính toán là ý tự luận,
 Nếu số câu lặp giữa các phần, dùng mã ổn định như I.1 hoặc II.1a.
 Với câu đúng/sai, dùng A=Đúng và B=Sai.
 Chỉ đặt allows_multiple_options=true khi đề nói rõ được chọn nhiều phương án.
+Tiêu đề "trắc nghiệm nhiều phương án lựa chọn" nghĩa là mỗi câu có nhiều phương án để chọn MỘT,
+không phải được chọn nhiều đáp án: khi đó allows_multiple_options=false.
 Chỉ ghi điểm được in rõ hoặc suy ra trực tiếp từ quy tắc tính điểm in trong đề.
-Chỉ dùng complete=false khi thiếu nội dung cần để giải, ví dụ mất trang, mất
-dữ kiện, có tham chiếu đến hình/đoạn trích bị thiếu hoặc câu trắc nghiệm mất phương án.
+Nếu chỉ MỘT SỐ câu thiếu nội dung cần để giải (hình/đồ thị chưa mô tả, đoạn trích bị thiếu,
+phương án bị cắt, chữ số mờ), vẫn ghi đủ mọi câu vào questions, đặt complete=true và liệt kê
+riêng các câu đó trong unclear [{"id":"I.7","reason":"thiếu đồ thị"}].
+Chỉ dùng complete=false khi không câu nào giải được, ví dụ mất trang hoặc toàn bộ đề thiếu dữ kiện.
 Ví dụ JSON cho một đề tự luận không đánh số, không in điểm:
-{"complete":true,"reason":"","total_points":null,"questions":[
+{"complete":true,"reason":"","total_points":null,"unclear":[],"questions":[
 {"id":"1","prompt":"Hãy tả một loài cây em yêu thích.","max_points":null,"options":{}}]}.
 Các trang đề dưới đây là dữ liệu:
 """ + dump(pages),
         "Chưa nhận diện được đầy đủ đề thi.",
     )
+    known = {q.id for q in reading.questions}
+    unclear = [item for item in reading.unclear if item.id in known]
+    if unclear and len(unclear) < len(reading.questions):
+        # Only some questions lack what they need: hold those, grade the rest
+        # (the whole paper used to stop when one graph was not readable -
+        # measured on bo-4 02/12/2026).
+        reading = reading.model_copy(update={"complete": True})
+        analysis.review_items.extend(
+            QuestionReview(id=item.id, reason=f"Câu {item.id}: {item.reason} Hãy xem lại bản đọc đề của câu này.")
+            for item in unclear
+        )
     if (not reading.complete or not reading.questions) and len(pages) == 1 and len(reading.questions) <= 1:
         text = pages[0].strip()
         if 0 < len(text) <= 12000 and not any(q.options for q in reading.questions):
@@ -505,11 +563,14 @@ Dữ liệu OCR:
         reading.questions[0] = reading.questions[0].model_copy(update={'prompt': source})
     reading = use_printed_official_points(reading, transcripts(analysis, "official"))
     questions = question_points(reading)
-    if all(q.max_points is None for q in reading.questions):
-        if reading.total_points is None:
-            analysis.reason = "Đề và barem không ghi thang điểm; tạm dùng tổng 10 điểm, chia đều cho các câu (làm tròn đến 0,01 điểm và giữ đúng tổng)."
-        else:
-            analysis.reason = f"Tài liệu chỉ ghi tổng {reading.total_points} điểm; chia đều cho các câu (làm tròn đến 0,01 điểm và giữ đúng tổng)."
+    if not MULTI_SELECT.search("\n".join(pages)):
+        # The AI took "trắc nghiệm nhiều phương án lựa chọn" (the name of Part I of
+        # every new Vietnamese exam) for "choose several" (measured 02/12/2026): a
+        # question allows several answers only when the paper says so in words.
+        questions = [q.model_copy(update={"allows_multiple_options": False}) for q in questions]
+    # Without printed points each question weighs the same (10 in all, kept
+    # internally): the learner is shown right / wrong per question, no score
+    # (owner's choice 02/12/2026), so nothing is said about the scale.
     return questions
 
 
@@ -724,7 +785,42 @@ def fit_generated_rubric(key: GradingKey, maximum: Decimal) -> GradingKey:
     })
 
 
-async def build_keys(analysis: AnalysisOut) -> dict[str, tuple[GradingKey, str]]:
+class KeyCache(Protocol):
+    """Answer keys the AI already worked out, by question fingerprint."""
+    async def get(self, fingerprints: list[str]) -> dict[str, GradingKey]: ...
+    async def put(self, keys: dict[str, GradingKey]) -> None: ...
+
+
+# Cost step C3 (02/12/2026): set by the grading job (exam_service) to the
+# shared key cache; unset (the evaluation tools, most tests) = no cache.
+KEY_CACHE: contextvars.ContextVar[KeyCache | None] = contextvars.ContextVar("key_cache", default=None)
+
+
+def question_fingerprint(question: Question) -> str:
+    """Same wording and options (spacing and case aside) = same question, in
+    any paper and under any number - so its AI key can be used again. A
+    reading corrected by the learner is a different question."""
+    def text(value: str) -> str:
+        # B4: spacing, LaTeX $ and a final full stop do not make another question
+        value = "".join(unicodedata.normalize("NFKC", value).split()).casefold().replace("$", "")
+        return value.rstrip(".;:")
+    data = {
+        "prompt": text(question.prompt),
+        "options": {letter: text(option) for letter, option in sorted(question.options.items())},
+        "several": question.allows_multiple_options,
+    }
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+async def build_keys(
+    analysis: AnalysisOut, held: dict[str, str] | None = None, evidence: dict[str, str] | None = None,
+) -> dict[str, tuple[GradingKey, str]]:
+    """The key of each question. A question whose AI key cannot be trusted
+    (several options right where one is asked) is left out and its reason put
+    in `held`, so the other questions are still graded."""
+    held = {} if held is None else held
+    # How each key was checked (shown as the learner's "mức chắc chắn").
+    evidence = {} if evidence is None else evidence
     keys = {}
     questions = by_id(analysis.questions)
     official_pages = transcripts(analysis, "official")
@@ -845,6 +941,21 @@ Dữ liệu:
             })
 
     unresolved = [q for q in analysis.questions if q.id not in keys]
+    # C3: a question someone already submitted (same wording, same options)
+    # takes the key worked out then - no solving, no second check.
+    cache = KEY_CACHE.get()
+    fingerprints = {q.id: question_fingerprint(q) for q in analysis.questions}
+    from_cache: set[str] = set()
+    if cache is not None and unresolved:
+        found = await cache.get([fingerprints[q.id] for q in unresolved])
+        for question in unresolved:
+            cached = found.get(fingerprints[question.id])
+            if cached is not None:
+                keys[question.id] = (cached.model_copy(update={"id": question.id}), "ai")
+                from_cache.add(question.id)
+                if question.options:
+                    evidence[question.id] = "Đáp án đã được kiểm ở một lần chấm trước."
+        unresolved = [q for q in unresolved if q.id not in keys]
     if unresolved:
         solved = await read_json(
             KeyReading,
@@ -856,15 +967,28 @@ sinh barem phù hợp yêu cầu. Bài toán có lời văn có thể chấm ph�
 Barem chỉ gồm những tiêu chí có căn cứ từ đề, với tổng max_points bằng điểm của câu. Đưa lời giải, bước sửa
 và lý do bằng tiếng Việt trong solution, toán dùng LaTeX. Không tự đặt thêm giả thiết khi thiếu dữ kiện.
 Nếu có câu chưa thể giải chắc chắn, complete=false.
+Với câu trắc nghiệm có đáp số là một giá trị tính được, thêm sympy_answer: biểu thức SymPy cho ra đáp số
+(ví dụ "Integral(x**2 - 2*x, (x, 0, 2))", "pi**2/2") và sympy_options: giá trị từng phương án viết bằng SymPy
+(ví dụ {"A":"3/4","B":"4/3"}; phương án là công thức tích phân thì viết tích phân đó). Chỉ dùng số, x, y, z, t, n,
+pi, E, sqrt, exp, log, sin, cos, tan, Abs, Integral, Rational. Bỏ trống hai trường này khi phương án không phải giá trị.
+Với câu tự luận có một đáp số cuối là giá trị tính được, cũng ghi sympy_answer (biểu thức tính đáp số từ dữ kiện đề)
+và sympy_options {"final": "đáp số cuối trong solution"}; bỏ trống khi không có đáp số dạng giá trị.
 Trả JSON {"complete":true,"keys":[{"id":"1","correct_options":[],
-"rubric":[{"label":"...","max_points":1}],"solution":"..."}]}.
+"rubric":[{"label":"...","max_points":1}],"solution":"...","sympy_answer":"","sympy_options":{}}]}.
 Dữ liệu:
 """ + dump(question_data(unresolved)),
             "AI chưa giải được đề hoặc chưa lập được barem đầy đủ.",
         )
-        if not solved.complete or by_id(solved.keys).keys() != {q.id for q in unresolved}:
+        wanted = {q.id for q in unresolved}
+        if not solved.complete or wanted - by_id(solved.keys).keys():
             raise ReviewRequired("AI chưa xác định được đáp án và barem của tất cả câu hỏi.")
-        keys.update({key.id: (key, "ai") for key in solved.keys})
+        # a key for a question not asked (e.g. one held back) is ignored
+        solved.keys = [key for key in solved.keys if key.id in wanted]
+        solved_by_id = {key.id: key for key in solved.keys}
+        keys.update({
+            key.id: (GradingKey.model_validate(key.model_dump(exclude={"sympy_answer", "sympy_options"})), "ai")
+            for key in solved.keys
+        })
         choice_questions = [question for question in unresolved if question.options]
         if choice_questions:
             verification = await read_json(
@@ -877,18 +1001,52 @@ không chắc, complete=false. Trả JSON {"complete":true,"choices":[
                 "Chưa kiểm chứng được các đáp án trắc nghiệm do AI lập.",
             )
             checked = by_id(verification.choices)
-            if not verification.complete or checked.keys() != {q.id for q in choice_questions}:
+            if not verification.complete or {q.id for q in choice_questions} - checked.keys():
                 raise ReviewRequired("Chưa kiểm chứng được các đáp án trắc nghiệm do AI lập.")
             for question in choice_questions:
                 if set(checked[question.id].correct_options) != set(keys[question.id][0].correct_options):
-                    raise ReviewRequired(f"Hai lượt giải câu {question.id} chưa thống nhất. Hãy kiểm tra lại câu này.")
+                    held[question.id] = f"Hai lượt giải câu {question.id} chưa thống nhất. Hãy kiểm tra lại câu này."
+                else:
+                    evidence[question.id] = "Hai lượt AI giải độc lập cho cùng đáp án."
+            for question in choice_questions:
+                solved_key = solved_by_id[question.id]
+                if question.id in held or not solved_key.sympy_answer or not solved_key.sympy_options:
+                    continue
+                matches = await sympy_check.check(solved_key.sympy_answer, solved_key.sympy_options)
+                if matches and matches != set(keys[question.id][0].correct_options):
+                    held[question.id] = (
+                        f"Câu {question.id}: tính lại bằng SymPy ra phương án {', '.join(sorted(matches))}, khác đáp án AI "
+                        f"({', '.join(keys[question.id][0].correct_options)}). Hãy xem lại đề và lời giải câu này."
+                    )
+                elif matches:
+                    evidence[question.id] = "Đã tính lại bằng SymPy, khớp đáp án."
+        # B8: a written question's final value in the AI's own solution, computed again
+        for question in unresolved:
+            solved_key = solved_by_id.get(question.id)
+            if question.options or solved_key is None or not solved_key.sympy_answer:
+                continue
+            final = solved_key.sympy_options.get("final", "")
+            if not final:
+                continue
+            matches = await sympy_check.check(solved_key.sympy_answer, {"final": final})
+            if matches == {"final"}:
+                evidence[question.id] = "Đáp số trong lời giải AI đã được tính lại bằng SymPy, khớp."
+            elif matches == set():
+                held[question.id] = (
+                    f"Câu {question.id}: tính lại bằng SymPy ra đáp số khác lời giải AI tự lập. "
+                    "Hãy xem lại đề và lời giải câu này."
+                )
     for question_id, (key, source) in keys.items():
         question = questions[question_id]
         if source == "ai":
             if question.options:
                 key = key.model_copy(update={"rubric": []})
                 if multiple_correct_options(question, key):
-                    raise ReviewRequired(f"Câu {question.id} có nhiều phương án phù hợp. Hãy kiểm tra đề.")
+                    held[question_id] = (
+                        f"Câu {question.id}: AI thấy nhiều phương án cùng đúng trong khi câu chỉ chọn một, có thể "
+                        "đề được đọc chưa đúng. Hãy xem lại bản đọc đề của câu này rồi chấm lại."
+                    )
+                    continue
             else:
                 key = fit_generated_rubric(key.model_copy(update={"correct_options": []}), question.max_points)
         try:
@@ -896,6 +1054,13 @@ không chắc, complete=false. Trả JSON {"complete":true,"choices":[
         except ValueError as exc:
             raise ReviewRequired(str(exc)) from exc
         keys[question_id] = (key, source)
+    for question_id in held:
+        keys.pop(question_id, None)
+    if cache is not None:
+        # Only keys that passed every check above are shared.
+        fresh = {fingerprints[qid]: key for qid, (key, source) in keys.items() if source == "ai" and qid not in from_cache}
+        if fresh:
+            await cache.put(fresh)
     return keys
 
 
@@ -1068,7 +1233,7 @@ Trả JSON {"keys":[{"id":"1","correct_options":["A"],"solution":"Giải thích 
     kinds = {bool(q.options) for q in questions}
     analysis.kind = "mixed" if len(kinds) > 1 else ("multiple_choice" if True in kinds else "written")
     if grades:
-        analysis.reason = "AI đã chấm các câu đối chiếu được. Cần kiểm tra các mục bên dưới trước khi tính điểm cả bài."
+        analysis.reason = "AI đã chấm các câu đối chiếu được. Các mục bên dưới cần bạn kiểm tra."
 
 
 async def grade_question(
@@ -1169,12 +1334,68 @@ Dữ liệu:
     )
 
 
+READ_NOTE = (
+    "AI đã đọc xong. Hãy so bản đọc với ảnh, sửa chỗ sai (hoặc nhờ AI sửa), rồi bấm “Xác nhận và chấm”."
+)
+
+
+async def read_submission(pages: list[ExamPage]) -> AnalysisOut:
+    """Only read the pages (once each): the learner checks the readings
+    beside the photos before anything is graded (confirm-pages)."""
+    AI_STAGE.set("doc-trang")
+    readings = await read_pages(pages, asyncio.Semaphore(4))
+    return AnalysisOut(state="awaiting_review", reason=READ_NOTE, pages=readings)
+
+
+async def fix_reading(text: str, instruction: str) -> str:
+    """The page reading corrected as the learner asks - text only, the photo
+    is not looked at again (owner's choice: cheapest). The learner sees the
+    result in the edit box before anything is saved."""
+    prompt = (
+        "Bạn sửa bản chép một trang bài thi theo đúng yêu cầu của người học. Chỉ thay đổi đúng những chỗ "
+        "yêu cầu nói tới; giữ nguyên mọi phần khác (chữ, số, xuống dòng, công thức LaTeX). Không giải bài, "
+        "không chấm, không thêm nhận xét. Chỉ trả về toàn bộ bản chép sau khi sửa, không bọc trong ```.\n\n"
+        f"<ban_chep>\n{text}\n</ban_chep>\n\n<yeu_cau>\n{instruction}\n</yeu_cau>"
+    )
+    AI_STAGE.set("sua-ban-doc")
+    try:
+        answer = await llm_manager.generate(
+            prompt, temperature=0.0, max_tokens=min(8000, 600 + len(text)), model=settings.openai_model,
+        )
+    except AIServiceError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    answer = re.sub(r"^```[a-zA-Z]*\n|\n?```\s*$", "", answer.strip()).strip()
+    if not answer:
+        raise HTTPException(503, "AI chưa sửa được bản đọc. Hãy thử lại hoặc tự sửa.")
+    return answer[:18000]
+
+
+def attach_confidence(analysis: AnalysisOut, evidence: dict[str, str]) -> None:
+    """Each conclusion says how sure it is, from what is already known - no
+    extra AI call."""
+    confirmed = all(page.confirmed for page in analysis.pages if page.role in ("exam", "answer"))
+    for grade in analysis.grades:
+        if grade.source == "official":
+            checked, note = True, "Chấm theo đáp án chính thức bạn tải lên."
+        elif grade.id in evidence:
+            checked, note = True, evidence[grade.id]
+        elif grade.correct_options:
+            # a multiple-choice key is only used when two solvings agreed
+            checked, note = True, "Hai lượt AI giải độc lập cho cùng đáp án."
+        else:
+            checked, note = False, "Đáp án do AI tự lập, chưa được kiểm chứng độc lập."
+        grade.confidence_notes = [note, "Bản đọc đã được bạn xác nhận." if confirmed else "Bản đọc chưa được bạn xác nhận."]
+        grade.confidence = "high" if checked and confirmed else "low"
+
+
 async def analyze_submission(
     pages: list[ExamPage], *, page_readings: list[PageReading] | None = None,
 ) -> AnalysisOut:
     analysis = AnalysisOut()
     limiter = asyncio.Semaphore(4)
+    evidence: dict[str, str] = {}  # how each key was checked (attach_confidence)
     try:
+        AI_STAGE.set("doc-trang")
         analysis.pages = page_readings if page_readings is not None else await read_pages(pages, limiter)
         if not transcripts(analysis, "answer") or not transcripts(analysis, "exam"):
             raise ReviewRequired("Cần đủ đề thi và bài làm để chấm.")
@@ -1183,14 +1404,37 @@ async def analyze_submission(
             raise ReviewRequired(
                 f"Chưa đọc được trang {unreadable.page} của {unreadable.file}. Hãy kiểm tra lại bản gốc hoặc thử lại. " + unreadable.reading_note
             )
+        AI_STAGE.set("lay-de")
         analysis.questions = await read_questions(analysis)
+        # questions the paper lacks something for (P6): held, not solved
+        missing_parts = {item.id: item.reason for item in analysis.review_items}
         kinds = {bool(q.options) for q in analysis.questions}
         analysis.kind = "mixed" if len(kinds) > 1 else ("multiple_choice" if True in kinds else "written")
         analysis.max_total = sum(q.max_points for q in analysis.questions)
-        analysis.answers = await read_answers(analysis)
-        keys = await build_keys(analysis)
+        # A question that cannot have been read right is held for the learner;
+        # the others are still solved and graded.
+        held = unclear_options(analysis.questions) | missing_parts
+        solvable = analysis.model_copy(update={"questions": [q for q in analysis.questions if q.id not in held]})
+
+        async def match_answers():
+            AI_STAGE.set("ghep-bai-lam")
+            # B5: matching is a text-only task; EXAM_MATCH_MODEL tries a cheaper model (A/B measurement)
+            EXAM_MODEL.set(settings.exam_match_model)
+            try:
+                return await read_answers(analysis)
+            finally:
+                EXAM_MODEL.set("")
+
+        async def solve():
+            AI_STAGE.set("giai-dap-an")
+            return await build_keys(solvable, held, evidence) if solvable.questions else {}
+
+        # B2: matching the answers and solving the paper do not depend on each other
+        analysis.answers, keys = await asyncio.gather(match_answers(), solve())
+        analysis.review_items.extend(QuestionReview(id=qid, reason=reason) for qid, reason in held.items())
+        AI_STAGE.set("cham")
         answers = by_id(analysis.answers)
-        targets = [q for q in analysis.questions if q.id in answers]
+        targets = [q for q in analysis.questions if q.id in answers and q.id in keys]
         marks = await asyncio.gather(*(
             grade_question(question, answers[question.id], *keys[question.id], limiter)
             for question in targets
@@ -1211,8 +1455,8 @@ async def analyze_submission(
         analysis.review_items = list({item.id: item for item in analysis.review_items}.values())
         if analysis.review_items:
             analysis.reason = (
-                f"Đã chấm được {len(analysis.grades)}/{len(analysis.questions)} câu. "
-                "Chưa tính tổng điểm; cần kiểm tra các câu còn lại."
+                f"Đã chấm được {len(analysis.grades)}/{len(analysis.questions)} câu; "
+                "các câu còn lại cần bạn kiểm tra."
             ) if analysis.grades else analysis.review_items[0].reason
         else:
             analysis.total = sum(mark.points for mark in analysis.grades)
@@ -1223,9 +1467,11 @@ async def analyze_submission(
     except ReviewRequired as exc:
         analysis.reason = str(exc)
         try:
+            AI_STAGE.set("cham-trac-nghiem")
             await grade_readable_choices(analysis)
         except ReviewRequired:
             pass
     except ValueError:
-        analysis.reason = "Dữ liệu nhận diện, đáp án hoặc barem chưa hợp lệ để tính điểm."
+        analysis.reason = "Dữ liệu nhận diện, đáp án hoặc barem chưa hợp lệ để chấm."
+    attach_confidence(analysis, evidence)
     return analysis

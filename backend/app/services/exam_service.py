@@ -12,8 +12,15 @@ from app.utils.background import spawn
 
 from app.models import User
 from app.models.exam import ExamFile, ExamSubmission
-from app.schemas.exam import AnalysisOut, FileOut, PageReading, SubmissionOut, SubmissionSummary
-from app.services.exam_grading import EXAM_OCR_VERSION, analyze_submission, recoverable_choice_marks
+from app.schemas.exam import (
+    AnalysisOut, ConfirmPagesIn, FileOut, FixReadingIn, FixReadingOut, PageReading, SubmissionOut, SubmissionSummary,
+)
+from app.models.exam_key_cache import ExamKeyCache
+from app.services.exam_mistakes import known_topics, mistakes_summary, save_mistakes, tag_mistakes
+from app.schemas.exam import GradingKey
+from app.services.exam_grading import (
+    EXAM_OCR_VERSION, KEY_CACHE, analyze_submission, fix_reading, read_submission, recoverable_choice_marks,
+)
 from app.config import settings
 from app.services.exam_uploads import HANDWRITING_DISABLED_MESSAGE, ExamPage, ExamUpload, render_uploads
 from app.services.storage import StorageError, exam_file_key, exam_submission_prefix, storage
@@ -38,9 +45,12 @@ _running: set[UUID] = set()
 INLINE_GRADING = False
 
 
-def grading_analysis(attempts: int = 1) -> str:
+def grading_analysis(attempts: int = 1, pages: list[PageReading] | None = None) -> str:
+    """A run starting. `pages`: the readings it grades from (confirmed by the
+    learner, or reused) - kept so a run cut off by a restart grades from
+    them again instead of reading the photos again."""
     return AnalysisOut(
-        state="grading", reason=GRADING_NOTE, started_at=datetime.utcnow(), attempts=attempts,
+        state="grading", reason=GRADING_NOTE, started_at=datetime.utcnow(), attempts=attempts, pages=pages or [],
     ).model_dump_json()
 
 
@@ -66,7 +76,16 @@ def _load_job(session_factory, submission_id: UUID, revision: int):
         return files
 
 
-def _save_result(session_factory, submission_id: UUID, revision: int, analysis: str) -> bool:
+def _known_topics(session_factory, submission_id: UUID) -> list[str]:
+    try:
+        with session_factory() as db:
+            user_id = db.query(ExamSubmission.user_id).filter(ExamSubmission.id == submission_id).scalar()
+            return known_topics(db, user_id) if user_id else []
+    except Exception:  # noqa: BLE001 - only a naming hint
+        return []
+
+
+def _save_result(session_factory, submission_id: UUID, revision: int, analysis: str, mistakes=None) -> bool:
     with session_factory() as db:
         effect = db.execute(
             update(ExamSubmission).where(
@@ -74,7 +93,57 @@ def _save_result(session_factory, submission_id: UUID, revision: int, analysis: 
             ).values(analysis=analysis)
         )
         db.commit()
-        return effect.rowcount == 1
+        saved = effect.rowcount == 1
+    if saved and mistakes is not None:
+        try:
+            with session_factory() as db:
+                user_id = db.query(ExamSubmission.user_id).filter(ExamSubmission.id == submission_id).scalar()
+                save_mistakes(db, user_id, submission_id, mistakes)
+                db.commit()
+        except Exception:  # noqa: BLE001 - the result is saved; only the mistake list is not
+            log.warning("Mistakes of submission %s not saved", submission_id, exc_info=True)
+    return saved
+
+
+class DbKeyCache:
+    """The shared answer-key cache (cost step C3) in the database. A failure
+    here never fails a grading: the question is simply solved again."""
+
+    def __init__(self, session_factory):
+        self.sessions = session_factory
+
+    def _get(self, fingerprints: list[str]) -> dict[str, GradingKey]:
+        with self.sessions() as db:
+            rows = db.query(ExamKeyCache).filter(ExamKeyCache.fingerprint.in_(fingerprints)).all()
+            found = {}
+            for row in rows:
+                try:
+                    found[row.fingerprint] = GradingKey.model_validate_json(row.key)
+                except ValueError:
+                    continue
+                row.used_count = (row.used_count or 0) + 1
+                row.last_used_at = datetime.utcnow()
+            db.commit()
+            return found
+
+    def _put(self, keys: dict[str, GradingKey]) -> None:
+        with self.sessions() as db:
+            known = {f for (f,) in db.query(ExamKeyCache.fingerprint).filter(ExamKeyCache.fingerprint.in_(list(keys)))}
+            db.add_all(ExamKeyCache(fingerprint=f, key=key.model_dump_json()) for f, key in keys.items() if f not in known)
+            db.commit()
+
+    async def get(self, fingerprints: list[str]) -> dict[str, GradingKey]:
+        try:
+            return await run_in_threadpool(self._get, fingerprints)
+        except Exception:  # noqa: BLE001 - grade without the cache
+            log.warning("Exam key cache unavailable", exc_info=True)
+            return {}
+
+    async def put(self, keys: dict[str, GradingKey]) -> None:
+        try:
+            await run_in_threadpool(self._put, keys)
+        except Exception:  # noqa: BLE001 - e.g. another run saved the same key first
+            log.warning("Exam key cache not updated", exc_info=True)
 
 
 async def grade_job(
@@ -85,6 +154,8 @@ async def grade_job(
     still at `revision` (a newer regrade wins). The result
     keeps the revision: starting a run is what changes it."""
     _running.add(submission_id)
+    KEY_CACHE.set(DbKeyCache(session_factory))
+    mistakes = None  # set once graded: then this paper's mistakes are replaced
     try:
         files = await run_in_threadpool(_load_job, session_factory, submission_id, revision)
         if files is None:
@@ -93,13 +164,20 @@ async def grade_job(
             if pages is None and page_readings is None:
                 uploads = [ExamUpload(f.role, f.name, f.media_type, await file_content(f)) for f in files]
                 pages = await run_in_threadpool(render_uploads, uploads)
-            analysis = await analyze_submission(pages or [], page_readings=page_readings)
+            if page_readings is None and settings.exam_review_before_grading:
+                # read only: the learner checks the readings, then confirm-pages grades
+                analysis = await read_submission(pages or [])
+            else:
+                analysis = await analyze_submission(pages or [], page_readings=page_readings)
+                # G5: the topic and kind of each mistake (never fails the grading)
+                topics = await run_in_threadpool(_known_topics, session_factory, submission_id) if analysis.grades else []
+                mistakes = await tag_mistakes(analysis, topics)
         except HTTPException as exc:  # AI unavailable / out of quota, storage down
             analysis = AnalysisOut(state="failed", reason=str(exc.detail))
         except Exception:  # noqa: BLE001 - a result must always be written
             log.exception("Grading submission %s failed", submission_id)
             analysis = AnalysisOut(state="failed", reason=SERVER_ERROR)
-        await run_in_threadpool(_save_result, session_factory, submission_id, revision, analysis.model_dump_json())
+        await run_in_threadpool(_save_result, session_factory, submission_id, revision, analysis.model_dump_json(), mistakes)
     finally:
         _running.discard(submission_id)
 
@@ -112,9 +190,12 @@ async def start_grading(session_factory, submission_id: UUID, revision: int, **i
         spawn(grade_job(session_factory, submission_id, revision, **inputs))
 
 
-def _claim_resume(session_factory, submission_id: UUID, revision: int) -> int | None:
-    """Mark an interrupted run as started again; the new revision, or None when
-    it moved on meanwhile or ran out of starts (then it is marked failed)."""
+def _claim_resume(
+    session_factory, submission_id: UUID, revision: int,
+) -> tuple[int, list[PageReading]] | None:
+    """Mark an interrupted run as started again: the new revision and the
+    readings it was grading from (none: read the photos), or None when it
+    moved on meanwhile or ran out of starts (then it is marked failed)."""
     with session_factory() as db:
         row = db.get(ExamSubmission, submission_id)
         if row is None or row.revision != revision:
@@ -125,7 +206,7 @@ def _claim_resume(session_factory, submission_id: UUID, revision: int) -> int | 
         if analysis.attempts >= MAX_STARTS:
             value = AnalysisOut(state="failed", reason=INTERRUPTED).model_dump_json()
         else:
-            value = grading_analysis(analysis.attempts + 1)
+            value = grading_analysis(analysis.attempts + 1, analysis.pages)
         effect = db.execute(
             update(ExamSubmission).where(
                 ExamSubmission.id == submission_id, ExamSubmission.revision == revision,
@@ -134,7 +215,7 @@ def _claim_resume(session_factory, submission_id: UUID, revision: int) -> int | 
         db.commit()
         if effect.rowcount != 1 or analysis.attempts >= MAX_STARTS:
             return None
-        return revision + 1
+        return revision + 1, analysis.pages
 
 
 async def _resume_later(session_factory, submission_id: UUID, revision: int, wait: float) -> None:
@@ -142,10 +223,11 @@ async def _resume_later(session_factory, submission_id: UUID, revision: int, wai
         await asyncio.sleep(wait)
     if submission_id in _running:
         return
-    new_revision = await run_in_threadpool(_claim_resume, session_factory, submission_id, revision)
-    if new_revision is not None:
+    claimed = await run_in_threadpool(_claim_resume, session_factory, submission_id, revision)
+    if claimed is not None:
+        new_revision, readings = claimed
         log.info("Grading submission %s again after an interruption", submission_id)
-        await start_grading(session_factory, submission_id, new_revision)
+        await start_grading(session_factory, submission_id, new_revision, page_readings=readings or None)
 
 
 def _grading_rows(session_factory) -> list[tuple[UUID, int, datetime | None]]:
@@ -247,6 +329,10 @@ class ExamService:
         except StorageError:
             pass  # an orphan file costs a little storage, never a wrong result
 
+    def mistakes(self, user: User) -> dict:
+        """Topics and kinds of mistakes that keep coming back (G5)."""
+        return mistakes_summary(self.db, user.id)
+
     def personal_history(self, user: User) -> list[SubmissionSummary]:
         rows = self.db.query(ExamSubmission).filter_by(user_id=user.id)
         return [self._summary(row) for row in rows.order_by(ExamSubmission.created_at.desc(), ExamSubmission.id)]
@@ -257,6 +343,9 @@ class ExamService:
         return SubmissionSummary(
             id=row.id, title=row.title, state=analysis.state, kind=analysis.kind,
             ai_total=analysis.total, max_total=analysis.max_total, created_at=row.created_at,
+            # shown instead of a score: "x / y câu đúng"
+            correct_count=sum(1 for grade in analysis.grades if grade.points >= grade.max_points) if analysis.grades else None,
+            question_count=len(analysis.questions) if analysis.grades else None,
         )
 
     def _detail(self, row: ExamSubmission) -> SubmissionOut:
@@ -285,6 +374,47 @@ class ExamService:
             raise HTTPException(404, "Không tìm thấy tệp của bài nộp.")
         return file
 
+    async def confirm_pages(self, submission_id: UUID, user: User, data: ConfirmPagesIn) -> SubmissionOut:
+        """The learner checked the readings of some pages (where the AI was
+        unsure, or where they saw a misreading) and maybe corrected them:
+        grade again FROM THOSE READINGS - the photos are not read again."""
+        def begin() -> list[PageReading]:
+            row = self._own_submission(submission_id, user)
+            previous = shown_analysis(row)
+            if previous.state == "grading":
+                raise HTTPException(409, "Bài đang được AI chấm. Hãy đợi chấm xong.")
+            if row.revision != data.revision:
+                raise HTTPException(409, "Bài nộp đã thay đổi. Hãy mở lại trước khi tiếp tục.")
+            if not previous.pages:
+                raise HTTPException(409, "Bài này chưa có bản đọc để xác nhận. Hãy bấm Chấm lại.")
+            readings = [page.model_copy(deep=True) for page in previous.pages]
+            for change in data.pages:
+                page = next((p for p in readings if (p.role, p.file, p.page) == (change.role, change.file, change.page)), None)
+                if page is None:
+                    raise HTTPException(422, f"Không có trang {change.page} của {change.file} trong bài này.")
+                page.text, page.readable, page.confirmed = change.text.strip(), True, True
+                page.disputes, page.reading_note = [], ""
+            effect = self.db.execute(
+                update(ExamSubmission).where(
+                    ExamSubmission.id == submission_id, ExamSubmission.revision == data.revision,
+                ).values(revision=data.revision + 1, analysis=grading_analysis(pages=readings))
+            )
+            if effect.rowcount != 1:
+                self.db.rollback()
+                raise HTTPException(409, "Bài nộp đã thay đổi. Hãy mở lại trước khi tiếp tục.")
+            self.db.commit()
+            return readings
+
+        readings = await run_in_threadpool(begin)
+        await start_grading(self.sessions, submission_id, data.revision + 1, page_readings=readings)
+        return await run_in_threadpool(self._fresh_detail, submission_id)
+
+    async def fix_reading(self, submission_id: UUID, user: User, data: FixReadingIn) -> FixReadingOut:
+        """The reading of a page corrected by the AI as the learner asks. Not
+        saved: the learner sees it in the edit box, then confirms."""
+        await run_in_threadpool(self._own_submission, submission_id, user)
+        return FixReadingOut(text=await fix_reading(data.text, data.instruction))
+
     async def regrade_personal(self, submission_id: UUID, user: User, revision: int) -> SubmissionOut:
         def begin() -> list[PageReading] | None:
             row = self._own_submission(submission_id, user)
@@ -303,7 +433,7 @@ class ExamService:
             effect = self.db.execute(
                 update(ExamSubmission).where(
                     ExamSubmission.id == submission_id, ExamSubmission.revision == revision,
-                ).values(revision=revision + 1, analysis=grading_analysis())
+                ).values(revision=revision + 1, analysis=grading_analysis(pages=previous.pages if can_reuse else None))
             )
             if effect.rowcount != 1:
                 self.db.rollback()

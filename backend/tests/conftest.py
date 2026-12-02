@@ -71,6 +71,10 @@ def inline_grading(monkeypatch):
     the request so a submission's answer already holds its result."""
     from app.services import exam_service
     monkeypatch.setattr(exam_service, "INLINE_GRADING", True)
+    # One model reads each page (the cheaper-model-first cascade has its own
+    # tests, test_exam_cascade.py), so call counts stay those of one reading.
+    from app.config import settings
+    monkeypatch.setattr(settings, "exam_read_model", "")
     exam_service._running.clear()
     from app.routers import exams
     monkeypatch.setattr(exams, "_tables_found", False)  # each test has its own database

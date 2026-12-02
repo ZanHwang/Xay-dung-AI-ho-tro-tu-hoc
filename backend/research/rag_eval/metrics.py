@@ -7,8 +7,7 @@ def hit_at_k(retrieved_pages: list[set[int]], gold_page: int, k: int) -> float:
     gold_page, else 0.0. k larger than the list: look at the whole list.
     Example: hit_at_k([{2}, {5, 6}], 6, 1) → 0.0; hit_at_k([{2}, {5, 6}], 6, 2) → 1.0
     """
-    # TODO(ĐỨC): viết phần thân hàm theo docstring ở trên, rồi xoá dòng raise bên dưới.
-    raise NotImplementedError("ĐỨC viết: hit_at_k")
+    return 1.0 if any(gold_page in pages for pages in retrieved_pages[:k]) else 0.0
 
 
 def reciprocal_rank(retrieved_pages: list[set[int]], gold_page: int) -> float:
@@ -16,5 +15,7 @@ def reciprocal_rank(retrieved_pages: list[set[int]], gold_page: int) -> float:
     positions counted from 1; 0.0 when no chunk covers it.
     Example: reciprocal_rank([{2}, {5, 6}, {6}], 6) → 0.5
     MRR = mean of reciprocal_rank over all questions."""
-    # TODO(ĐỨC): viết phần thân hàm theo docstring ở trên, rồi xoá dòng raise bên dưới.
-    raise NotImplementedError("ĐỨC viết: reciprocal_rank")
+    for position, pages in enumerate(retrieved_pages, 1):
+        if gold_page in pages:
+            return 1.0 / position
+    return 0.0
