@@ -229,6 +229,119 @@ class PdfFile:
 
 _PAGE_MARKER = re.compile(r"\[Trang \d+\]")
 
+# 1.4: a line in the first / last REPEAT_ZONE lines of a page that comes back
+# on more than half of the pages (a school name, a chapter title, a page
+# number) is a running header / footer: it repeats in every chunk and only
+# adds noise to the search. Short documents keep everything.
+REPEAT_ZONE = 3
+REPEAT_MIN_PAGES = 4
+REPEAT_MAX_LINE = 120
+
+
+def _repeat_key(line: str) -> str:
+    """The same header line on every page; page numbers ("12", "- 12 -",
+    "Trang 12", "page 3/40") count as one line. Other numbers stay as they
+    are: "Câu 5:" / "Bài 3" at the top of many pages are content, not a header."""
+    text = " ".join(line.split()).casefold()
+    if re.fullmatch(r"[\d\W_]+", text):
+        return "#"
+    return re.sub(r"\b(trang|page|tr\.)\s*\d+(?:\s*/\s*\d+)?", r"\1 #", text)
+
+
+def _zone(lines: List[str]) -> List[int]:
+    """Indexes of the first and last REPEAT_ZONE non-empty lines."""
+    filled = [i for i, line in enumerate(lines) if line.strip()]
+    return sorted(set(filled[:REPEAT_ZONE] + filled[-REPEAT_ZONE:]))
+
+
+def strip_repeated_lines(pages: List[Tuple[int, str]]) -> List[Tuple[int, str]]:
+    """[(page_no, text)] without the running headers / footers (see REPEAT_ZONE)."""
+    split = [(page_no, text.splitlines()) for page_no, text in pages]
+    # Only a full page has a header / footer apart from its body: a short page
+    # (a slide, a one-line OCR answer) is all body and stays as it is.
+    full = [lines for _, lines in split if sum(1 for line in lines if line.strip()) > 2 * REPEAT_ZONE]
+    if len(full) < REPEAT_MIN_PAGES:
+        return pages
+    seen: Dict[str, int] = {}
+    for lines in full:
+        keys = {_repeat_key(lines[i]) for i in _zone(lines) if len(lines[i].strip()) <= REPEAT_MAX_LINE}
+        for key in keys:
+            seen[key] = seen.get(key, 0) + 1
+    repeated = {key for key, count in seen.items() if count >= 3 and count * 2 > len(full)}
+    if not repeated:
+        return pages
+    out = []
+    for page_no, lines in split:
+        if sum(1 for line in lines if line.strip()) <= 2 * REPEAT_ZONE:
+            out.append((page_no, "\n".join(lines)))
+            continue
+        drop = {i for i in _zone(lines) if _repeat_key(lines[i]) in repeated and len(lines[i].strip()) <= REPEAT_MAX_LINE}
+        out.append((page_no, "\n".join(line for i, line in enumerate(lines) if i not in drop).strip()))
+    return out
+
+
+def chunk_document(text: str) -> List[str]:
+    """Chunks the way settings.chunk_mode says (1.1): "chars" (chunk_text) or
+    "sentences" (chunk_sentences)."""
+    from app.config import settings
+    if settings.chunk_mode == "sentences":
+        return chunk_sentences(text, settings.chunk_target)
+    return chunk_text(text)
+
+
+# A sentence ends at . ! ? … : ; before a space or a line break, or at an
+# empty line. Single line breaks inside a sentence (a list, a formula) stay.
+_SENTENCE_END = re.compile(r"(?<=[.!?…:;])[ \t]*\n[ \t]*|(?<=[.!?…:;])[ \t]+|\n[ \t]*\n\s*")
+_PAGE_SPLIT = re.compile(r"\[Trang (\d+)\]")
+
+
+def _sentences(text: str, target: int) -> List[Tuple[int, str]]:
+    """[(page, sentence)] in reading order; a "sentence" longer than 1.5 x
+    target (a table, OCR text with no full stops) is cut at spaces."""
+    items: List[Tuple[int, str]] = []
+    parts = _PAGE_SPLIT.split(text)
+    pieces = [(None, parts[0])] + list(zip(parts[1::2], parts[2::2]))
+    for number, body in pieces:
+        page = int(number) if number is not None else 0
+        for sentence in _SENTENCE_END.split(body):
+            sentence = "\n".join(" ".join(line.split()) for line in sentence.splitlines()).strip()
+            while len(sentence) > target * 1.5:
+                cut = sentence.rfind(" ", 0, target)
+                cut = cut if cut > target // 2 else target
+                items.append((page, sentence[:cut].strip()))
+                sentence = sentence[cut:].strip()
+            if sentence:
+                items.append((page, sentence))
+    return items
+
+
+def chunk_sentences(text: str, target: int = 1000, overlap: int = 1) -> List[str]:
+    """Whole sentences packed into chunks of about `target` characters, the
+    last `overlap` sentences repeated at the start of the next chunk. Each
+    chunk starts with the "[Trang N]" of its first sentence; a page change
+    inside it is marked " [Trang M] " (same format as research/rag_eval)."""
+    items = _sentences(text.strip(), target)
+    if not items:
+        return []
+    chunks: List[str] = []
+    start = 0
+    while True:
+        end = start + 1
+        length = len(items[start][1])
+        while end < len(items) and length + 1 + len(items[end][1]) <= target:
+            length += 1 + len(items[end][1])
+            end += 1
+        part = items[start:end]
+        first_page, first = part[0]
+        out = f"[Trang {first_page}]\n{first}" if first_page else first
+        for (prev_page, _), (page, sentence) in zip(part, part[1:]):
+            out += f" [Trang {page}] {sentence}" if page != prev_page and page else f" {sentence}"
+        chunks.append(out)
+        if end >= len(items):
+            break
+        start = max(end - overlap, start + 1)
+    return chunks
+
 
 def chunk_text(text: str) -> List[str]:
     """Split text into overlapping chunks suitable for embedding.

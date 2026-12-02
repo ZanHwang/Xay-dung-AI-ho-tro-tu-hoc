@@ -45,13 +45,16 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", required=True, help="đường dẫn file .csv.gz của Duolingo")
     parser.add_argument("--nrows", type=int, default=500_000)
+    parser.add_argument("--wrong-not-positive", action="store_true",
+                        help="ép hệ số 'số lần sai' <= 0 (sai nhiều không làm nhớ lâu hơn)")
     args = parser.parse_args()
     started = time.perf_counter()
     df = load_traces(args.data, args.nrows)
     train, test = time_split(df)
     print(f"{len(df)} dòng: học {len(train)}, kiểm tra {len(test)}")
     X_train, X_test = feature_matrix(train), feature_matrix(test)
-    theta = fit_hlr(X_train, train["delta_days"], train["y"])
+    bounds = [None, None, 0.0] if args.wrong_not_positive else None
+    theta = fit_hlr(X_train, train["delta_days"], train["y"], max_theta=bounds)
     p_hlr, h_hlr = predict_hlr(theta, X_test, test["delta_days"])
     predictions = {
         "Hằng số (trung bình)": constant_baseline(train["y"], len(test)),
@@ -93,13 +96,15 @@ def main() -> None:
     (RESULTS / "hlr_weights.json").write_text(json.dumps({
         "feature_names": FEATURE_NAMES, "theta": [float(t) for t in theta],
         "rows": len(df), "train": len(train), "test": len(test),
+        "wrong_not_positive": bool(args.wrong_not_positive),
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     lines = ["# Kết quả mô hình quên (dữ liệu Duolingo, Settles & Meeder 2016)", "",
              f"{len(df)} lượt ôn: học trên {len(train)} lượt đầu, kiểm tra trên {len(test)} lượt sau (theo thời gian).", "",
              "| Mô hình | MAE ↓ | AUC ↑ | log-loss ↓ |", "|---|---|---|---|"]
     for row in rows:
         lines.append(f"| {row['mô hình']} | {row['MAE']:.4f} | {row['AUC']:.4f} | {row['log-loss']:.4f} |")
-    lines += ["", "Tham số HLR: " + ", ".join(f"{n} = {t:.4f}" for n, t in zip(FEATURE_NAMES, theta)),
+    lines += ["", "Ràng buộc: hệ số số lần sai ≤ 0" if args.wrong_not_positive else "Ràng buộc: không",
+              "", "Tham số HLR: " + ", ".join(f"{n} = {t:.4f}" for n, t in zip(FEATURE_NAMES, theta)),
               "", f"Thời gian chạy: {time.perf_counter() - started:.0f} giây. Hình: hieu-chinh.png, half-life.png"]
     (RESULTS / "ket-qua.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))

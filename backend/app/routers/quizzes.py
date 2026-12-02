@@ -117,7 +117,7 @@ def _result_to_response(result) -> dict:
 
 
 @router.get("/", response_model=QuizListResponse)
-async def get_quizzes(
+def get_quizzes(
     subject_id: Optional[UUID] = Query(None, description="Filter by subject"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
@@ -137,7 +137,7 @@ async def get_quizzes(
 
 
 @router.get("/full", response_model=QuizWithQuestionsListResponse)
-async def get_quizzes_full(
+def get_quizzes_full(
     limit: int = Query(200, ge=1, le=500),
     offset: int = Query(0, ge=0),
     since: Optional[datetime] = Query(None, description="Only quizzes created after this (server time)"),
@@ -181,7 +181,7 @@ def topic_mastery(
 
 
 @router.get("/{quiz_id}", response_model=QuizWithQuestionsResponse)
-async def get_quiz(
+def get_quiz(
     quiz_id: UUID,
     current_user: User = Depends(get_current_user),
     service: QuizService = Depends(get_quiz_service)
@@ -200,7 +200,7 @@ async def get_quiz(
 
 
 @router.delete("/{quiz_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_quiz(
+def delete_quiz(
     quiz_id: UUID,
     current_user: User = Depends(get_current_user),
     service: QuizService = Depends(get_quiz_service)
@@ -217,7 +217,7 @@ async def delete_quiz(
 
 
 @router.patch("/{quiz_id}", response_model=QuizWithQuestionsResponse)
-async def rename_quiz(
+def rename_quiz(
     quiz_id: UUID,
     data: QuizRename,
     current_user: User = Depends(get_current_user),
@@ -238,7 +238,7 @@ async def rename_quiz(
 
 
 @router.post("/{quiz_id}/submit", response_model=QuizResultResponse)
-async def submit_quiz(
+def submit_quiz(
     quiz_id: UUID,
     data: QuizSubmit,
     current_user: User = Depends(get_current_user),
@@ -252,7 +252,7 @@ async def submit_quiz(
 
 
 @router.get("/history/results", response_model=QuizResultListResponse)
-async def get_quiz_history(
+def get_quiz_history(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     since: Optional[datetime] = Query(None, description="Only results after this (server time)"),
@@ -278,7 +278,7 @@ async def get_quiz_history(
 
 
 @router.get("/{quiz_id}/results", response_model=QuizResultListResponse)
-async def get_quiz_results(
+def get_quiz_results(
     quiz_id: UUID,
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
@@ -331,7 +331,7 @@ async def create_next_quiz(
 
 
 @router.get("/{quiz_id}/due-questions", response_model=QuizWithQuestionsResponse)
-async def get_due_questions(
+def get_due_questions(
     quiz_id: UUID,
     current_user: User = Depends(get_current_user),
     service: QuizService = Depends(get_quiz_service)
@@ -347,7 +347,7 @@ async def get_due_questions(
 
 
 @router.get("/results/{result_id}/wrong-questions", response_model=QuizWithQuestionsResponse)
-async def get_wrong_questions(
+def get_wrong_questions(
     result_id: UUID,
     current_user: User = Depends(get_current_user),
     service: QuizService = Depends(get_quiz_service)

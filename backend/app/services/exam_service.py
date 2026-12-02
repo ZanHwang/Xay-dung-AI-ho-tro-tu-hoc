@@ -16,7 +16,7 @@ from app.schemas.exam import (
     AnalysisOut, ConfirmPagesIn, FileOut, FixReadingIn, FixReadingOut, PageReading, SubmissionOut, SubmissionSummary,
 )
 from app.models.exam_key_cache import ExamKeyCache
-from app.services.exam_mistakes import known_topics, mistakes_summary, save_mistakes, tag_mistakes
+from app.services.exam_mistakes import known_topics, mistakes_summary, paper_mistakes, save_mistakes, tag_mistakes
 from app.schemas.exam import GradingKey
 from app.services.exam_grading import (
     EXAM_OCR_VERSION, KEY_CACHE, analyze_submission, fix_reading, read_submission, recoverable_choice_marks,
@@ -41,6 +41,8 @@ INTERRUPTED = "Việc chấm bị gián đoạn (máy chủ khởi động lại
 SERVER_ERROR = "Chưa chấm được bài do lỗi máy chủ. Bấm “Chấm lại” để thử lần nữa."
 # Submissions being graded by this process.
 _running: set[UUID] = set()
+# P1: papers whose mistakes are being tagged (after the result is saved, G 7.1)
+_tagging: set[UUID] = set()
 # Tests grade inline (the request waits for the result) instead of spawning.
 INLINE_GRADING = False
 
@@ -85,7 +87,7 @@ def _known_topics(session_factory, submission_id: UUID) -> list[str]:
         return []
 
 
-def _save_result(session_factory, submission_id: UUID, revision: int, analysis: str, mistakes=None) -> bool:
+def _save_result(session_factory, submission_id: UUID, revision: int, analysis: str) -> bool:
     with session_factory() as db:
         effect = db.execute(
             update(ExamSubmission).where(
@@ -93,16 +95,32 @@ def _save_result(session_factory, submission_id: UUID, revision: int, analysis: 
             ).values(analysis=analysis)
         )
         db.commit()
-        saved = effect.rowcount == 1
-    if saved and mistakes is not None:
-        try:
-            with session_factory() as db:
-                user_id = db.query(ExamSubmission.user_id).filter(ExamSubmission.id == submission_id).scalar()
-                save_mistakes(db, user_id, submission_id, mistakes)
-                db.commit()
-        except Exception:  # noqa: BLE001 - the result is saved; only the mistake list is not
-            log.warning("Mistakes of submission %s not saved", submission_id, exc_info=True)
-    return saved
+        return effect.rowcount == 1
+
+
+def _save_mistakes(session_factory, submission_id: UUID, revision: int, mistakes) -> None:
+    """The paper's mistakes, only while the grading they come from is still
+    the paper's latest (a regrade started meanwhile wins)."""
+    try:
+        with session_factory() as db:
+            row = db.get(ExamSubmission, submission_id)
+            if row is None or row.revision != revision:
+                return
+            save_mistakes(db, row.user_id, submission_id, mistakes)
+            db.commit()
+    except Exception:  # noqa: BLE001 - the result is saved; only the mistake list is not
+        log.warning("Mistakes of submission %s not saved", submission_id, exc_info=True)
+
+
+async def _tag_and_save(session_factory, submission_id: UUID, revision: int, analysis: AnalysisOut) -> None:
+    """G5 / G 7.1: the topic and kind of each mistake, after the result is
+    already shown. Never fails the grading."""
+    try:
+        topics = await run_in_threadpool(_known_topics, session_factory, submission_id) if analysis.grades else []
+        mistakes = await tag_mistakes(analysis, topics)
+        await run_in_threadpool(_save_mistakes, session_factory, submission_id, revision, mistakes)
+    finally:
+        _tagging.discard(submission_id)
 
 
 class DbKeyCache:
@@ -155,7 +173,7 @@ async def grade_job(
     keeps the revision: starting a run is what changes it."""
     _running.add(submission_id)
     KEY_CACHE.set(DbKeyCache(session_factory))
-    mistakes = None  # set once graded: then this paper's mistakes are replaced
+    graded = None  # set once graded: then this paper's mistakes are replaced
     try:
         files = await run_in_threadpool(_load_job, session_factory, submission_id, revision)
         if files is None:
@@ -168,18 +186,25 @@ async def grade_job(
                 # read only: the learner checks the readings, then confirm-pages grades
                 analysis = await read_submission(pages or [])
             else:
-                analysis = await analyze_submission(pages or [], page_readings=page_readings)
-                # G5: the topic and kind of each mistake (never fails the grading)
-                topics = await run_in_threadpool(_known_topics, session_factory, submission_id) if analysis.grades else []
-                mistakes = await tag_mistakes(analysis, topics)
+                analysis = graded = await analyze_submission(pages or [], page_readings=page_readings)
         except HTTPException as exc:  # AI unavailable / out of quota, storage down
             analysis = AnalysisOut(state="failed", reason=str(exc.detail))
         except Exception:  # noqa: BLE001 - a result must always be written
             log.exception("Grading submission %s failed", submission_id)
             analysis = AnalysisOut(state="failed", reason=SERVER_ERROR)
-        await run_in_threadpool(_save_result, session_factory, submission_id, revision, analysis.model_dump_json(), mistakes)
+        if graded is not None:
+            _tagging.add(submission_id)  # before the result can be seen: its mistakes are still to come
+        saved = await run_in_threadpool(_save_result, session_factory, submission_id, revision, analysis.model_dump_json())
+    except BaseException:
+        _tagging.discard(submission_id)
+        raise
     finally:
         _running.discard(submission_id)
+    # G 7.1: the learner sees the result first; mistakes are tagged after it
+    if saved and graded is not None:
+        await _tag_and_save(session_factory, submission_id, revision, graded)
+    else:
+        _tagging.discard(submission_id)
 
 
 async def start_grading(session_factory, submission_id: UUID, revision: int, **inputs) -> None:
@@ -332,6 +357,10 @@ class ExamService:
     def mistakes(self, user: User) -> dict:
         """Topics and kinds of mistakes that keep coming back (G5)."""
         return mistakes_summary(self.db, user.id)
+
+    def paper_mistakes(self, submission_id: UUID, user: User) -> dict:
+        self._own_submission(submission_id, user)
+        return {"ready": submission_id not in _tagging, "items": paper_mistakes(self.db, user.id, submission_id)}
 
     def personal_history(self, user: User) -> list[SubmissionSummary]:
         rows = self.db.query(ExamSubmission).filter_by(user_id=user.id)

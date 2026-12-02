@@ -95,14 +95,18 @@ def report(result: dict) -> str:
     a = result["analysis"]
     lines = [f"# Chấm ảnh như app — {result['folder']}", "",
              f"Lúc chạy: {result['when']} · kiểu nộp: {result['mode']} · trạng thái: **{a['state']}** · "
-             f"{len(result['calls'])} lượt gọi AI · {result['cost_usd']:.4f} USD · {result['seconds']:.0f} giây", ""]
+             f"{len(result['calls'])} lượt gọi AI · {result['cost_usd']:.4f} USD · {result['seconds']:.0f} giây", "",
+             "Model: " + " · ".join(f"{k} {v}" for k, v in (result.get("models") or {}).items()), ""]
     if a.get("reason"):
         lines += [f"Lý do của app: {a['reason']}", ""]
     if result.get("by_stage"):
         total = result["cost_usd"] or 1
-        lines += ["## Chi phí theo bước", "", "| Bước | Lượt gọi | Token vào | Token ra | USD | Tỉ lệ |", "|---|---|---|---|---|---|"]
+        lines += ["## Chi phí theo bước", "",
+                  "| Bước | Lượt gọi | Token vào | Token ra (gồm suy luận) | Token suy luận | USD | Tỉ lệ |",
+                  "|---|---|---|---|---|---|---|"]
         for name, s in result["by_stage"].items():
-            lines.append(f"| {name} | {s['calls']} | {s['in']} | {s['out']} | {s['usd']:.4f} | {s['usd'] / total:.0%} |")
+            lines.append(f"| {name} | {s['calls']} | {s['in']} | {s['out']} | {s.get('reasoning', 0)} | "
+                         f"{s['usd']:.4f} | {s['usd'] / total:.0%} |")
         lines.append("")
     if a.get("total") is not None:
         lines += [f"Điểm app cho: {a['total']} / {a['max_total']}", ""]
@@ -138,6 +142,12 @@ def main() -> None:
     parser.add_argument("--label", default="")
     parser.add_argument("--read-model", default=None,
                         help='model that reads each page first (C2), e.g. gpt-4o-mini; "none" = gpt-4o only')
+    parser.add_argument("--solve-model", default=None,
+                        help="G 6.1: model that solves the paper and checks the key (default EXAM_SOLVE_MODEL / gpt-4o)")
+    parser.add_argument("--structure-model", default=None,
+                        help="G 6.1: model that turns the page readings into questions (default EXAM_STRUCTURE_MODEL / gpt-4o)")
+    parser.add_argument("--split-pages", action="store_true",
+                        help="G 6.3: read a sharp handwritten page as a top and a bottom half")
     parser.add_argument("--twice", action="store_true",
                         help="grade a second time with the answer-key cache filled by the first (C3)")
     args = parser.parse_args()
@@ -145,6 +155,12 @@ def main() -> None:
         raise SystemExit("OPENAI_API_KEY is not set (backend/.env).")
     if args.read_model is not None:
         settings.exam_read_model = "" if args.read_model == "none" else args.read_model
+    if args.split_pages:
+        settings.exam_split_pages = True
+    if args.solve_model is not None:
+        settings.exam_solve_model = args.solve_model
+    if args.structure_model is not None:
+        settings.exam_structure_model = args.structure_model
     folder = Path(args.folder)
     mode, uploads = uploads_of(folder)
     pages = render_uploads(uploads)
@@ -175,7 +191,14 @@ def main() -> None:
     first_calls = CALLS[:second.pop("first_calls", len(CALLS))]
     result = {"when": datetime.now().isoformat(timespec="seconds"), "folder": folder.name, "mode": mode,
               "seconds": round(time.perf_counter() - started, 1), "calls": first_calls, "cost_usd": cost(first_calls),
-              "by_stage": cost_by_stage(first_calls), "analysis": json.loads(analysis.model_dump_json()), "verdicts": verdicts(analysis),
+              "by_stage": cost_by_stage(first_calls),
+              "models": {"đọc trang": settings.exam_read_model or settings.exam_vision_model,
+                         "đọc lại / chữ viết tay": settings.exam_vision_model,
+                         "lấy đề": settings.exam_structure_model or settings.exam_vision_model,
+                         "giải đáp án": settings.exam_solve_model or settings.exam_vision_model,
+                         "ghép bài làm": settings.exam_match_model or settings.exam_vision_model,
+                         "suy luận (gpt-5/o)": settings.reasoning_effort,
+                         "đọc nửa trang (6.3)": "bật" if settings.exam_split_pages else "tắt"}, "analysis": json.loads(analysis.model_dump_json()), "verdicts": verdicts(analysis),
               "read_model": settings.exam_read_model or settings.exam_vision_model}
     if second:
         result["second_run"] = second

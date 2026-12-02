@@ -71,6 +71,15 @@ def submission(
     return service.submission(submission_id, user)
 
 
+@router.get("/exams/submissions/{submission_id}/mistakes")
+def submission_mistakes(
+    submission_id: UUID, user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service),
+):
+    """P1: this paper's mistakes, each with how often its topic went wrong;
+    ready=false while they are still being tagged after the grading."""
+    return service.paper_mistakes(submission_id, user)
+
+
 @router.post("/exams/submissions/{submission_id}/regrade", response_model=SubmissionOut)
 async def regrade_personal(
     submission_id: UUID, data: RegradeIn,

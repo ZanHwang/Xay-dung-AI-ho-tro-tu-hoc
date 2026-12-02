@@ -220,7 +220,23 @@ def main() -> None:
     parser.add_argument("results_dir")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--estimate", action="store_true", help="no AI call: count pages / figures and estimate")
+    parser.add_argument("--caption-model", default=None, help="G 1.2: model of figure captions (default: the app's)")
+    parser.add_argument("--caption-detail", default=None, choices=["low", "high", "auto"],
+                        help="G 1.2: image detail of figure captions")
+    parser.add_argument("--shared-cache", action="store_true",
+                        help="G 1.3: keep the shared OCR / caption cache on (a repeat then reads nothing again)")
     args = parser.parse_args()
+    if args.caption_model is not None:
+        settings.caption_model = args.caption_model
+    if args.caption_detail is not None:
+        settings.caption_detail = "" if args.caption_detail == "auto" else args.caption_detail
+    if not args.shared_cache:
+        from app.services.document_service import SharedCache
+
+        async def miss(*_args):
+            return None
+
+        SharedCache.ocr = SharedCache.caption = SharedCache.set_ocr = SharedCache.set_caption = staticmethod(miss)
     pdfs = sorted(Path(args.pdf_dir).glob("*.pdf"))
     if not pdfs:
         raise SystemExit("Không có file PDF nào trong thư mục.")
@@ -250,7 +266,8 @@ def main() -> None:
         rows = asyncio.run(all_runs())
     result = {
         "when": datetime.now().isoformat(timespec="seconds"), "repeats": args.repeats,
-        "models": {"ocr": settings.ocr_model, "caption": settings.vision_model, "embedding": settings.openai_embedding_model},
+        "models": {"ocr": settings.ocr_model, "caption": settings.caption_model or settings.vision_model,
+                   "caption_detail": settings.caption_detail or "auto", "embedding": settings.openai_embedding_model},
         "cost_usd": cost(CALLS), "rows": rows, "calls": CALLS,
     }
     out.mkdir(parents=True, exist_ok=True)

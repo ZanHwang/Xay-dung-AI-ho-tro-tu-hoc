@@ -25,11 +25,11 @@ Mục lục · Danh mục hình · Danh mục bảng · Danh mục từ viết t
 | 1.3 | Mô hình ngôn ngữ lớn: prompt, đầu ra có cấu trúc, ảo giác | Hoàng |
 | 1.4 | RAG: embedding, cơ sở dữ liệu vector, BM25, tìm kiếm lai, xếp hạng lại | Hoàng |
 | 1.5 | Mô hình thị giác, OCR chữ viết tay; chấm bài tự động bằng LLM; con người trong vòng lặp (người học xác nhận bản đọc); độ tin cậy của kết luận AI | Hoàng |
-| 1.6 | Ôn tập giãn cách, mô hình quên (half-life regression, FSRS), knowledge tracing | Hoàng |
+| 1.6 | Ôn tập giãn cách, đường cong quên, thuật toán xếp lịch ôn FSRS (độ ổn định, độ khó, khả năng nhớ), knowledge tracing | Hoàng |
 | 1.7 | Các chỉ số đánh giá dùng trong đồ án (mở đầu 2–3 câu: Hoàng) | |
 | 1.7.1 | Chỉ số tìm kiếm: hit@k, MRR (công thức, ví dụ tính tay) | Hoàng |
 | 1.7.2 | Chỉ số chấm bài và đọc ảnh: độ khớp đúng/sai với người chấm, tỉ lệ câu bị giữ lại, độ khớp theo mức chắc chắn; sai số chữ số, tỉ lệ chữ bị sót | Hoàng |
-| 1.7.3 | Chỉ số mô hình quên và khảo sát: MAE, AUC, log-loss; thang SUS (cách tính điểm 0–100) | Hoàng |
+| 1.7.3 | Chỉ số lịch ôn (chốt theo cách đo M11) và khảo sát: thang SUS (cách tính điểm 0–100) | Hoàng |
 | 1.8 | Kết luận chương | Hoàng |
 ## CHƯƠNG 2. PHÂN TÍCH VÀ THIẾT KẾ HỆ THỐNG (12–15 trang)
 | Mục | Nội dung | Người viết |
@@ -54,7 +54,7 @@ Mục lục · Danh mục hình · Danh mục bảng · Danh mục từ viết t
 | 3.2 | Xử lý tài liệu và RAG: quy trình ban đầu → tìm kiếm lai BM25 + vector (gộp RRF, bỏ từ phổ biến), xếp hạng lại bằng LLM (bật/tắt theo số đo); chọn thông số theo số đo | Hoàng |
 | 3.3 | Gia sư AI và Đọc tài liệu | Hoàng |
 | 3.4 | Sinh quiz và AI kiểm duyệt | Hoàng |
-| 3.5 | Ôn tập và cá nhân hoá: lịch cố định → mô hình quên HLR; mức nắm chủ đề; lỗi hay gặp từ chấm bài → gợi ý ôn, tạo quiz | Hoàng |
+| 3.5 | Ôn tập và cá nhân hoá: lịch cố định → FSRS-6 (tham số mặc định, tính từ lịch sử làm bài và thời điểm làm; không đổi CSDL); mức nắm chủ đề; lỗi hay gặp từ chấm bài → gợi ý ôn, tạo quiz | Hoàng |
 | 3.6 | Chấm bài đáng tin cậy (mục dài nhất): thách thức (lỗi đo được thật) · quy trình · người học xem/sửa bản đọc (đọc ảnh 1 lần, "Nhờ AI sửa") · cơ chế tin cậy (bằng chứng, giữ lại câu nghi đọc sai thay vì chấm sai, kiểm phép tính, SymPy, mức chắc chắn từ tín hiệu kiểm chứng) · đề nhiều phần · kết luận đúng/sai thay cho điểm · hai kiểu nộp bài · chấm nền · tối ưu chi phí (đọc mini trước, lưu đáp án dùng chung) | Hoàng |
 | 3.7 | Tài khoản, bảo mật, triển khai | Hoàng |
 | 3.8 | Kết luận chương | Hoàng |
@@ -66,7 +66,7 @@ Mục lục · Danh mục hình · Danh mục bảng · Danh mục từ viết t
 | 4.3 | RAG: so sánh các phương án (vector, BM25, lai, bỏ từ phổ biến, xếp hạng lại; hit@k, MRR) | Hoàng |
 | 4.4 | Chất lượng câu trả lời của Gia sư AI | Hoàng |
 | 4.5 | Sinh quiz: bộ kiểm duyệt bắt được / loại nhầm, vị trí đáp án | Hoàng |
-| 4.6 | Mô hình quên: MAE, AUC, log-loss, mô phỏng; mức nắm chủ đề; cá nhân hoá lỗi hay gặp (kịch bản người học giả) | Hoàng |
+| 4.6 | Lịch ôn FSRS (cách đo M11: chờ chốt); mức nắm chủ đề; cá nhân hoá lỗi hay gặp (kịch bản người học giả) | Hoàng |
 | 4.7 | Chấm bài: mốc, trước/sau từng cải tiến, so sánh cấu hình (đọc mini/4o, ghép bằng mini), bảng độ khớp theo mức chắc chắn, câu bị giữ lại, hiệu quả bước xem bản đọc, bộ nhớ đệm đáp án | Hoàng |
 | 4.8 | Chất lượng OCR tài liệu | Hoàng |
 | 4.9 | Hiệu năng và chi phí vận hành | Hoàng |
@@ -74,7 +74,7 @@ Mục lục · Danh mục hình · Danh mục bảng · Danh mục từ viết t
 | 4.11 | Thảo luận và hạn chế (Hoàng ghép, viết đoạn tổng kết) | |
 | 4.11.1 | Hạn chế của RAG, Gia sư AI, chi phí | Hoàng |
 | 4.11.2 | Hạn chế của chấm bài và đọc ảnh | Hoàng |
-| 4.11.3 | Hạn chế của mô hình quên, sinh quiz, khảo sát | Hoàng |
+| 4.11.3 | Hạn chế của lịch ôn FSRS (tham số mặc định, chưa tối ưu trên dữ liệu của app), sinh quiz, khảo sát | Hoàng |
 ## KẾT LUẬN (2–3 trang) — Hoàng
 Kết quả đạt được · Hạn chế · Hướng phát triển
 

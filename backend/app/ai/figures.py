@@ -4,7 +4,7 @@ Moved out of the RAG orchestrator so the reading workspace (document-scoped
 Q&A) can reuse the exact same "look at the top figure-backed hit" flow.
 """
 import re
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from uuid import UUID
 
 from starlette.concurrency import run_in_threadpool
@@ -86,6 +86,52 @@ def _mime_of(data: bytes) -> str:
     return "image/jpeg" if data.startswith(bytes([0xFF, 0xD8, 0xFF])) else "image/png"
 
 
+async def top_figure(
+    user_id: UUID, search_results: List[Dict[str, Any]],
+) -> Optional[Tuple[bytes, str, Dict[str, Any]]]:
+    """(image, mime, hit) of the first figure among the TOP_HITS_WITH_FIGURE
+    best hits, shrunk to MAX_FIGURE_SIDE; None when there is none."""
+    for result in search_results[:TOP_HITS_WITH_FIGURE]:
+        if not result.get("figure"):
+            continue
+        # result["figure"] is just the stored filename (e.g. "000.png"),
+        # resolved under the document's figure key prefix (storage.figure_key).
+        doc_id = result.get("document_id")
+        if not doc_id:
+            continue
+        image = await load_figure(user_id, doc_id, result["figure"])
+        if image is None:
+            continue
+        image, mime = await run_in_threadpool(shrink_image, image)
+        return image, mime, result
+    return None
+
+
+FIGURE_IN_ANSWER_NOTE = (
+    "Ảnh kèm theo là một hình trong tài liệu (đoạn có hình: {where}). Chỉ dùng hình khi nó thực sự giúp trả lời "
+    "câu hỏi, chỉ nêu số liệu bạn thấy rõ trong hình; nếu hình không liên quan thì bỏ qua, không nhắc tới nó."
+)
+
+
+async def figure_for_answer(
+    user_id: UUID, search_results: List[Dict[str, Any]],
+    on_status: Optional[Callable[[str], Awaitable[None]]] = None,
+) -> Optional[Tuple[Tuple[bytes, str, str], str]]:
+    """G 2.3 (settings.rag_figure_in_answer): the top figure as an image for
+    the answer call itself, plus the line telling the model how to use it."""
+    found = await top_figure(user_id, search_results)
+    if found is None:
+        return None
+    image, mime, hit = found
+    if on_status is not None:
+        await on_status("Đang xem hình trong tài liệu…")
+    where = f"{hit.get('document_name') or 'tài liệu'}"
+    page = re.findall(r"\[Trang (\d+)\]", hit.get("content") or "")
+    if page:
+        where += f", trang {page[-1]}"
+    return (image, mime, "auto"), FIGURE_IN_ANSWER_NOTE.format(where=where)
+
+
 async def inspect_top_figure(
     user_id: UUID,
     message: str,
@@ -108,24 +154,15 @@ async def inspect_top_figure(
       * a figure the vision model judges irrelevant gives None, so callers
         never prefix the answer with a stray "PHÂN TÍCH HÌNH" section.
     """
-    for result in search_results[:TOP_HITS_WITH_FIGURE]:
-        if not result.get("figure"):
-            continue
-        # result["figure"] is just the stored filename (e.g. "000.png"),
-        # resolved under the document's figure key prefix (storage.figure_key).
-        doc_id = result.get("document_id")
-        if not doc_id:
-            continue
-        image = await load_figure(user_id, doc_id, result["figure"])
-        if image is None:
-            continue
-        if on_status is not None:
-            await on_status("Đang xem hình trong tài liệu…")
-        image, mime = await run_in_threadpool(shrink_image, image)
-        return await inspect_figure(
-            question=message,
-            context=result.get("content", "")[:600],
-            figure=image,
-            mime=mime,
-        )
-    return None
+    found = await top_figure(user_id, search_results)
+    if found is None:
+        return None
+    image, mime, result = found
+    if on_status is not None:
+        await on_status("Đang xem hình trong tài liệu…")
+    return await inspect_figure(
+        question=message,
+        context=result.get("content", "")[:600],
+        figure=image,
+        mime=mime,
+    )

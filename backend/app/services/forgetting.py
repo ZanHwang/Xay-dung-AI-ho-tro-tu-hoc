@@ -1,55 +1,79 @@
-"""Forgetting model for reviews (H10, 02/12/2026; method and training:
-research/forgetting - half-life regression, Settles & Meeder 2016).
+"""Forgetting model for reviews (G 5.2, 02/12/2026): FSRS-6 (Free Spaced
+Repetition Scheduler, open-spaced-repetition / the `fsrs` package, the
+scheduler Anki uses) with its default parameters.
 
-The half-life of a question in the learner's memory is h = 2 ** (theta · x)
-days, x = [1, sqrt(1 + times right), sqrt(1 + times wrong)]; the chance to
-still recall it after d days is p = 2 ** (-d / h). A question is due again
-when p falls to TARGET_RECALL. theta comes from hlr_weights.json (written by
-research/forgetting/run_experiment.py) when it is there; until then from
-DEFAULT_THETA, set by hand so the intervals stay close to the old ladder
-(wrong -> about 1 hour, right once -> about 1 day, right 5 times -> about 2
-weeks)."""
-import json
-import math
-from datetime import timedelta
-from functools import lru_cache
-from pathlib import Path
+Each question the learner answered is a card; its answers, oldest first, are
+replayed through FSRS (right -> Good, wrong -> Again) with their real times,
+which gives the card's stability S (days until recall falls to 90%) and
+difficulty. The question is due again when the chance to still recall it
+falls to TARGET_RECALL; with TARGET_RECALL = 0.9 that is S days after the
+last answer. Minute learning steps and fuzzing are off: an app quiz has no
+"again in 1 minute" and the dates stay the same for the same answers.
 
-from app.config import settings
+(Before: half-life regression trained on Duolingo data - research/forgetting.
+It gave every question a wait of a few days, even one just answered wrong,
+so the app does not use it.)"""
+from datetime import datetime, timedelta, timezone
+from typing import Iterable, Optional
 
-FEATURE_NAMES = ["bias", "sqrt(1+số lần đúng)", "sqrt(1+số lần sai)"]
-DEFAULT_THETA = (4.94, 3.67, -7.41)
+from fsrs import Card, Rating, Scheduler
+
 TARGET_RECALL = 0.9
-H_MIN_DAYS, H_MAX_DAYS = 15 / (24 * 60), 274.0
 MIN_INTERVAL, MAX_INTERVAL = timedelta(hours=1), timedelta(days=60)
 
+SCHEDULER = Scheduler(
+    desired_retention=TARGET_RECALL,
+    learning_steps=(),
+    relearning_steps=(),
+    maximum_interval=MAX_INTERVAL.days,
+    enable_fuzzing=False,
+)
 
-@lru_cache(maxsize=1)
-def theta() -> tuple[float, ...]:
-    """The trained weights if hlr_weights.json is there and fits, else the defaults."""
-    path = Path(settings.hlr_weights_path)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        weights = tuple(float(value) for value in data["theta"])
-        if len(weights) == len(FEATURE_NAMES) and all(math.isfinite(w) for w in weights):
-            return weights
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return DEFAULT_THETA
+Answers = Iterable[tuple[datetime, bool]]
 
 
-def half_life_days(right: int, wrong: int) -> float:
-    x = (1.0, math.sqrt(1 + max(right, 0)), math.sqrt(1 + max(wrong, 0)))
-    exponent = sum(w * v for w, v in zip(theta(), x))
-    return min(max(2.0 ** max(min(exponent, 60.0), -60.0), H_MIN_DAYS), H_MAX_DAYS)
+def _utc(moment: datetime) -> datetime:
+    """The app stores UTC times without a time zone (datetime.utcnow)."""
+    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment.astimezone(timezone.utc)
 
 
-def recall(right: int, wrong: int, days_since: float) -> float:
-    """Chance to recall the question now, days_since its last answer."""
-    return 2.0 ** (-max(days_since, 0.0) / half_life_days(right, wrong))
+def card_after(answers: Answers) -> Optional[Card]:
+    """The FSRS card after the given (time, right?) answers; None without any."""
+    card = None
+    for moment, correct in sorted(answers, key=lambda item: item[0]):
+        card, _ = SCHEDULER.review_card(card or Card(card_id=1), Rating.Good if correct else Rating.Again,
+                                        review_datetime=_utc(moment))
+    return card
 
 
-def review_interval(right: int, wrong: int) -> timedelta:
-    """Time until recall falls to TARGET_RECALL."""
-    days = half_life_days(right, wrong) * math.log2(1 / TARGET_RECALL)
-    return min(max(timedelta(days=days), MIN_INTERVAL), MAX_INTERVAL)
+def _curve() -> tuple[float, float]:
+    """FSRS-6 forgetting curve R(t) = (1 + FACTOR * t / S) ** DECAY."""
+    decay = -SCHEDULER.parameters[20]
+    return decay, 0.9 ** (1 / decay) - 1
+
+
+def _days_until(card: Card, target: float) -> float:
+    """Days after the last answer until recall falls to `target`."""
+    decay, factor = _curve()
+    return card.stability / factor * (target ** (1 / decay) - 1)
+
+
+def review_interval(answers: Answers) -> timedelta:
+    """Time from the last answer until recall falls to TARGET_RECALL."""
+    card = card_after(answers)
+    if card is None:
+        return MIN_INTERVAL
+    return min(max(timedelta(days=_days_until(card, TARGET_RECALL)), MIN_INTERVAL), MAX_INTERVAL)
+
+
+def recall(answers: Answers, now: Optional[datetime] = None) -> float:
+    """Chance the learner still recalls the question at `now` (UTC). Computed
+    here with the time in fractions of a day (the package counts whole days,
+    so anything answered today would be 100%)."""
+    card = card_after(answers)
+    if card is None:
+        return 0.0
+    moment = _utc(now) if now else datetime.now(timezone.utc)
+    days = max((moment - card.last_review).total_seconds(), 0.0) / 86400
+    decay, factor = _curve()
+    return float((1 + factor * days / card.stability) ** decay)

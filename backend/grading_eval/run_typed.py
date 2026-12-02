@@ -33,7 +33,14 @@ from app.services.exam_grading import EXAM_OCR_VERSION, analyze_submission
 from grading_eval import metrics
 
 # USD per 1M tokens (input, output) - OpenAI price list, 01/12/2026.
-PRICES = {"gpt-4o": (2.50, 10.00), "gpt-4o-mini": (0.15, 0.60), "text-embedding-3-small": (0.02, 0.0)}
+# USD per 1M tokens (input, output). gpt-4.1 / gpt-5 rows (G 6.1) were read off
+# the pricing pages on 02/12/2026, where sources disagreed - check
+# https://developers.openai.com/api/docs/pricing before quoting them in the report.
+PRICES = {
+    "gpt-4o": (2.50, 10.00), "gpt-4o-mini": (0.15, 0.60), "text-embedding-3-small": (0.02, 0.0),
+    "gpt-4.1": (2.00, 8.00), "gpt-4.1-mini": (0.40, 1.60), "gpt-4.1-nano": (0.10, 0.40),
+    "gpt-5": (1.25, 10.00), "gpt-5-mini": (0.25, 2.00), "gpt-5-nano": (0.05, 0.40),
+}
 CALLS: list[dict] = []
 # Which grading an OpenAI call belongs to (each grading runs in its own task).
 TAG: contextvars.ContextVar[str] = contextvars.ContextVar("eval_tag", default="-")
@@ -56,6 +63,9 @@ class Recording:
         CALLS.append({
             "tag": TAG.get(), "stage": AI_STAGE.get(), "model": (kwargs.get("json") or {}).get("model"), "status": response.status_code,
             "in": usage.get("prompt_tokens", 0), "out": usage.get("completion_tokens", 0),
+            # G 6.1: gpt-5 / o models think before answering; those tokens are
+            # already inside "out" (billed as output) - kept apart to show them
+            "reasoning": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0),
             "seconds": round(time.perf_counter() - started, 2),
         })
         return response
@@ -65,10 +75,11 @@ def cost_by_stage(calls: list[dict]) -> dict[str, dict]:
     """Calls, tokens and USD of each grading step, most expensive first."""
     stages: dict[str, dict] = {}
     for call in calls:
-        row = stages.setdefault(call.get("stage", "-"), {"calls": 0, "in": 0, "out": 0, "usd": 0.0})
+        row = stages.setdefault(call.get("stage", "-"), {"calls": 0, "in": 0, "out": 0, "reasoning": 0, "usd": 0.0})
         row["calls"] += 1
         row["in"] += call["in"]
         row["out"] += call["out"]
+        row["reasoning"] += call.get("reasoning", 0)
         price_in, price_out = PRICES.get(call["model"] or "", (0.0, 0.0))
         row["usd"] += call["in"] * price_in / 1e6 + call["out"] * price_out / 1e6
     for row in stages.values():

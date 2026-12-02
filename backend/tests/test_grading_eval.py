@@ -154,3 +154,28 @@ def test_a_choice_answer_carries_its_marks_like_an_answer_sheet():
 
     page = run_typed.answer_page({"bai_lam": "Câu 1: B\nCâu 2: bỏ trống", "chon": {"1": "B"}})
     assert page.role == "answer" and [(c.label, c.selected_options, c.letter_only) for c in page.choices] == [("1", ["B"], True)]
+
+
+def test_reasoning_tokens_are_recorded_and_priced_as_output():
+    # G 6.1: gpt-5 / o models bill their thinking as output tokens
+    import asyncio
+    from grading_eval import run_typed
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {"usage": {"prompt_tokens": 1000, "completion_tokens": 3000,
+                              "completion_tokens_details": {"reasoning_tokens": 2500}}}
+
+    class Client:
+        async def post(self, url, **kwargs):
+            return Response()
+
+    run_typed.CALLS.clear()
+    asyncio.run(run_typed.Recording(Client()).post("u", json={"model": "gpt-5-mini"}))
+    call, = run_typed.CALLS
+    assert call["reasoning"] == 2500 and call["out"] == 3000
+    assert run_typed.cost(run_typed.CALLS) == round(1000 * 0.25 / 1e6 + 3000 * 2.0 / 1e6, 4)
+    assert run_typed.cost_by_stage(run_typed.CALLS)["-"]["reasoning"] == 2500
+    run_typed.CALLS.clear()

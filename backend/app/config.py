@@ -110,11 +110,40 @@ class Settings(BaseSettings):
     # research/rag_eval shows it helps (owner's choice 02/12/2026).
     rag_rerank: bool = False
     rag_rerank_pool: int = 12
-    # Reviews (H10): half-life regression weights trained by
-    # research/forgetting/run_experiment.py; defaults in forgetting.py until
-    # the file is there. "ladder" = the old fixed ladder.
-    hlr_weights_path: str = "hlr_weights.json"
-    review_model: str = "hlr"
+    # G 2.3: the figure of the best hit goes into the answer call itself
+    # instead of a separate inspect_figure call first (faster first word).
+    # Off until tutor_eval (M14) shows it is as good.
+    rag_figure_in_answer: bool = False
+
+    # G 1.1 / 1.6 (documents processed from now on): "chars" = 500 characters,
+    # 100 overlapping (as before); "sentences" = whole sentences packed up to
+    # chunk_target characters. embed_title: the document's name is put in
+    # front of each chunk for its embedding only (the stored text is not
+    # changed). Chosen after research/rag_eval (M10); changing them only
+    # affects a document when it is processed again.
+    chunk_mode: str = "chars"
+    chunk_target: int = 1000
+    embed_title: bool = False
+
+    # G 1.2: model and image detail of figure captions ("" = vision_model /
+    # the API's default "auto"). Measured with grading_eval/doc_cost.py.
+    caption_model: str = ""
+    caption_detail: str = ""
+
+    # G 6.1: model of each text step of exam grading ("" = exam_vision_model):
+    # solving + the independent check of the key, and turning the readings
+    # into questions. Models of the gpt-5 / o families get
+    # max_completion_tokens, no temperature, and reasoning_effort below.
+    exam_solve_model: str = ""
+    exam_structure_model: str = ""
+    reasoning_effort: str = "low"
+    # G 6.3: a handwritten page sharper than what the API keeps (it shrinks a
+    # page to about 768 x 1024) is read as a top and a bottom half instead.
+    exam_split_pages: bool = False
+
+    # Reviews (G 5.2): "fsrs" = FSRS-6 with default parameters
+    # (app/services/forgetting.py); "ladder" = the old fixed ladder.
+    review_model: str = "fsrs"
 
     class Config:
         env_file = ".env"

@@ -24,7 +24,10 @@ def predict_hlr(theta: np.ndarray, X: np.ndarray, delta_days) -> tuple[np.ndarra
 
 
 def fit_hlr(X: np.ndarray, delta_days, y, epochs: int = 400, lr: float = 0.05,
-            alpha: float = ALPHA, l2: float = L2) -> np.ndarray:
+            alpha: float = ALPHA, l2: float = L2, max_theta=None) -> np.ndarray:
+    """max_theta: optional upper bound per weight (None = free), applied after
+    every step (projected Adam). G 5.2: [None, None, 0.0] keeps "more wrong
+    answers" from ever lengthening the half-life."""
     delta = np.asarray(delta_days, dtype=float)
     y = np.asarray(y, dtype=float)
     n = len(y)
@@ -42,4 +45,8 @@ def fit_hlr(X: np.ndarray, delta_days, y, epochs: int = 400, lr: float = 0.05,
         m = 0.9 * m + 0.1 * grad
         v = 0.999 * v + 0.001 * grad * grad
         theta -= lr * (m / (1 - 0.9 ** step)) / (np.sqrt(v / (1 - 0.999 ** step)) + 1e-8)
+        if max_theta is not None:
+            for i, bound in enumerate(max_theta):
+                if bound is not None and theta[i] > bound:
+                    theta[i] = bound
     return theta

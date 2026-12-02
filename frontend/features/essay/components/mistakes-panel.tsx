@@ -18,8 +18,10 @@ const errorLabels: Record<string, string> = {
 };
 
 /** "Tạo quiz luyện chủ đề này": a quiz on the topic in one of the learner's subjects. */
-function PracticeTopic({ topic, subjects }: { topic: string; subjects: Subject[] }) {
-  const [subjectId, setSubjectId] = useState(subjects[0]?.id ?? "");
+export function PracticeTopic({ topic, subjects }: { topic: string; subjects: Subject[] }) {
+  const [picked, setPicked] = useState("");
+  // the subjects may arrive after this renders: until one is picked, the first
+  const subjectId = subjects.some((item) => item.id === picked) ? picked : subjects[0]?.id ?? "";
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState("");
   const [error, setError] = useState("");
@@ -45,7 +47,7 @@ function PracticeTopic({ topic, subjects }: { topic: string; subjects: Subject[]
     <div className="flex flex-wrap items-center gap-2">
       <select
         className="input w-auto text-sm" aria-label={`Môn để luyện ${topic}`} value={subjectId}
-        disabled={busy} onChange={(event) => setSubjectId(event.currentTarget.value)}
+        disabled={busy} onChange={(event) => setPicked(event.currentTarget.value)}
       >
         {subjects.map((subject) => <option key={subject.id} value={subject.id}>{subject.name}</option>)}
       </select>
@@ -86,7 +88,7 @@ export function MistakesPanel() {
     <div className="two-col">
       <section className="panel" aria-label="Chủ đề nên ôn">
         <h2>Chủ đề nên ôn</h2>
-        <p className="meta mb-3">Xếp theo số câu sai hoặc chưa đủ ý trong các bài bạn đã chấm.</p>
+        <p className="meta mb-3">Xếp theo số câu sai hoặc chưa đủ ý trong các bài bạn đã chấm; lỗi gần đây được tính nặng hơn lỗi cũ.</p>
         <ul className="space-y-3" style={{ listStyle: "none", margin: 0, padding: 0 }}>
           {summary.topics.map((topic) => (
             <li key={topic.topic} className="graded space-y-2">

@@ -39,5 +39,5 @@ def test_cost_by_stage_adds_up_each_step_most_expensive_first():
     ]
     stages = cost_by_stage(calls)
     assert list(stages) == ["doc-trang", "cham"]
-    assert stages["doc-trang"] == {"calls": 2, "in": 2000, "out": 2000, "usd": 0.025}
-    assert stages["cham"] == {"calls": 2, "in": 2000, "out": 2000, "usd": 0.0015}
+    assert stages["doc-trang"] == {"calls": 2, "in": 2000, "out": 2000, "reasoning": 0, "usd": 0.025}
+    assert stages["cham"] == {"calls": 2, "in": 2000, "out": 2000, "reasoning": 0, "usd": 0.0015}

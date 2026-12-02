@@ -28,7 +28,7 @@ def store(monkeypatch):
     corpus = [chunk("a", "quang hợp tạo oxi"), chunk("b", "chu trình Calvin cố định CO2"),
               chunk("c", "hô hấp tế bào"), chunk("d", "pha sáng diễn ra ở tilacoit")]
 
-    async def search(query, user_id, document_ids=None, limit=5, score_threshold=None):
+    async def search(query, user_id, document_ids=None, limit=5, score_threshold=None, vector=None):
         return [chunk("a", "quang hợp tạo oxi", 0.7), chunk("c", "hô hấp tế bào", 0.5)][:limit]
 
     async def keyword_chunks(user_id, document_ids=None):

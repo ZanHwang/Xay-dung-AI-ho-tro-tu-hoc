@@ -121,7 +121,10 @@ class QdrantStore:
         if not chunks:
             return 0
 
-        vectors = await self.embedding.embed_batched(chunks)
+        # G 1.6: with EMBED_TITLE the document's name is embedded in front of
+        # each chunk (the stored text stays the chunk itself).
+        inputs = [f"{document_name}\n{chunk}" for chunk in chunks] if settings.embed_title else chunks
+        vectors = await self.embedding.embed_batched(inputs)
         points = [
             models.PointStruct(
                 id=str(uuid4()),
@@ -154,15 +157,18 @@ class QdrantStore:
         document_ids: Optional[List[UUID]] = None,
         limit: int = 5,
         score_threshold: Optional[float] = None,
+        vector: Optional[List[float]] = None,
     ) -> List[Dict[str, Any]]:
         """Find the most relevant chunks for a query within a user's docs.
+        `vector`: the query's embedding when the caller already has it.
 
         `score_threshold` (cosine similarity, same scale as the `score` this
         returns) drops anything below it - use it when the caller wants
         "however many are actually relevant" rather than a fixed top-N.
         """
         # A person is waiting: few, short retries (see EmbeddingProvider.embed).
-        vector = (await self.embedding.embed([query], interactive=True))[0]
+        if vector is None:
+            vector = (await self.embedding.embed([query], interactive=True))[0]
         conditions = [
             models.FieldCondition(
                 key="user_id", match=models.MatchValue(value=str(user_id))

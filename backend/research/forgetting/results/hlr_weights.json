@@ -1,0 +1,16 @@
+{
+  "feature_names": [
+    "bias",
+    "sqrt(1+số lần đúng)",
+    "sqrt(1+số lần sai)"
+  ],
+  "theta": [
+    4.068599210881337,
+    0.5980198481073286,
+    -0.09716626824096483
+  ],
+  "rows": 500000,
+  "train": 450000,
+  "test": 50000,
+  "wrong_not_positive": true
+}

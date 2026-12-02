@@ -41,6 +41,37 @@ class ExamPage:
     on_paper: bool = False
 
 
+# G 6.3: the vision API shrinks a page to about 768 px on its short side, so
+# the small handwriting of a sharp, tall page loses detail. Such a page can be
+# read as a top and a bottom half (each kept at ~768 px on its short side,
+# about 1.4-1.5x the detail). Only pages sharper than the API keeps qualify.
+SPLIT_MIN_WIDTH, SPLIT_MIN_HEIGHT = 1000, 1400
+SPLIT_TOP_END, SPLIT_BOTTOM_START = 0.55, 0.45  # 10% overlap: no line lost at the cut
+
+
+def page_halves(image: bytes) -> tuple[bytes, bytes] | None:
+    """The top and bottom halves (JPEG) of a tall, sharp page image; None for
+    any other image (small, landscape, unreadable)."""
+    try:
+        with fitz.open(stream=image, filetype=file_format(image)[0]) as document:
+            page = document[0]
+            size = fitz.Pixmap(image)
+            width, height = size.width, size.height
+            if width < SPLIT_MIN_WIDTH or height < SPLIT_MIN_HEIGHT or height <= width:
+                return None
+            scale = width / page.rect.width
+            rect = page.rect
+
+            def part(top: float, bottom: float) -> bytes:
+                clip = fitz.Rect(rect.x0, rect.y0 + rect.height * top, rect.x1, rect.y0 + rect.height * bottom)
+                pixels = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, colorspace=fitz.csRGB)
+                return pixels.tobytes("jpeg", jpg_quality=92)
+
+            return part(0, SPLIT_TOP_END), part(SPLIT_BOTTOM_START, 1)
+    except (RuntimeError, ValueError, IndexError, HTTPException):
+        return None
+
+
 def file_format(content: bytes) -> tuple[str, str]:
     if content.startswith(b"%PDF-"):
         return "pdf", "application/pdf"

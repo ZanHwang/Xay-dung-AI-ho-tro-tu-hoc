@@ -64,6 +64,15 @@ def no_external_ai(monkeypatch):
     monkeypatch.setattr(OpenAIProvider, "generate_stream", blocked)
     monkeypatch.setattr(EmbeddingProvider, "embed", blocked)
 
+    # A follow-up embeds its two queries up front (G 2.1); tests mock the
+    # search itself, so no vector is needed (None: the search embeds itself).
+    from app.ai.rag import RAGPipeline
+
+    async def no_vectors(texts):
+        return [None] * len(texts)
+
+    monkeypatch.setattr(RAGPipeline, "_embed_queries", staticmethod(no_vectors))
+
 
 @pytest.fixture(autouse=True)
 def inline_grading(monkeypatch):

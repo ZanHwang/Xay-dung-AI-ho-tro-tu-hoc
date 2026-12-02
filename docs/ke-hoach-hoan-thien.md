@@ -37,7 +37,7 @@ Neon / lập chỉ mục lại Qdrant / deploy → hỏi owner ngay trước khi
 ## D. Hoàn tất
 - [x] D1 backend 606 đạt; frontend unit 64, tsc, eslint 0 lỗi; 19 bộ bấm thử 0 lỗi (actions, attempts chạy lại riêng vì lần đầu chạy cùng build); build đạt.
 - [x] D2 Viết `docs/huong-dan-test-va-do.md`: test thật cần làm (từng bước, kỳ vọng), chỉ số cần đo, cách đo, chi phí ước.
-- [ ] D3 Hỏi owner: commit (ZanHwang, không ghi Claude), quét khóa bí mật, push, tạo bảng mới trên Neon, deploy.
+- [x] D3 (02/12 16:36 commit `e8afd92` push; Render 16:38 healthy, bảng `exam_mistakes` đã có; frontend `5f35125d`, 7 bộ bấm thử bản đóng gói 0 lỗi) Hỏi owner: commit (ZanHwang, không ghi Claude), quét khóa bí mật, push, tạo bảng mới trên Neon, deploy.
 
 ## E. Cải tiến trước khi đo (owner duyệt 02/12: làm đủ, kể cả rerank; một mình Hoàng làm, Claude chạy phần máy)
 - [x] B1 Đọc bằng mini trước chỉ cho trang chữ in (đề, đáp án); trang viết tay đọc thẳng gpt-4o.
@@ -50,3 +50,79 @@ Neon / lập chỉ mục lại Qdrant / deploy → hỏi owner ngay trước khi
 - [x] B8 (lệch → giữ câu, owner chọn) Câu tự luận: SymPy tính lại đáp số trong lời giải AI → bằng chứng cho mức chắc chắn; lệch → giữ câu.
 - [x] E9 (`grading_eval/tutor_eval.py`, `grading_eval/personalization_eval.py`, pytest-cov: 632 test, phủ 88%) Script đo: Gia sư AI (D1), cá nhân hoá (D3), độ phủ test (4.2).
 - [x] E10 Sửa sườn báo cáo (một người viết, bỏ "hiệu chỉnh" → bảng theo mức chắc chắn), sửa số mục + bổ sung phép đo trong hướng dẫn, bỏ phân công Đức/Hà.
+
+## F. Đo số liệu (đang làm, 02/12 17:00) — theo `docs/huong-dan-test-va-do.md`
+- [x] M11 mô hình quên: dữ liệu Duolingo đã tải (`backend/research/forgetting/data/`, ngoài git); kết quả
+      `backend/research/forgetting/results/fsrs/` (G 5.2: app dùng FSRS-6, báo cáo chỉ nói FSRS). Nhóm có phiên trước:
+      FSRS MAE 0,106 / log-loss 0,613 so bậc thang cũ 0,126 / 0,704; AUC ~0,547 như nhau. Kết quả HLR cũ giữ trong repo.
+- [ ] Owner duyệt `ban-dung.json` + `ban-chep.txt` Claude soạn cho bo-1 (1.11 sai), bo-2 (6, 7 đúng), bo-5 (1 đúng)
+      ở `D:\WORKSPACE\do an\mau-cham-bai\`.
+- [ ] Nhóm gửi 3–5 PDF có lớp chữ → `backend/research/rag_eval/data/docs/` → Claude chạy make_questions (~0,02 USD, hỏi trước)
+      → duyệt questions.csv → run_eval `--rerank-dim 1536` (~0,15 USD) → quyết bật RAG_RERANK / đổi cách chia đoạn.
+- [ ] Tài khoản thử + subject-id → M14 Gia sư AI (sau M10).
+- [ ] Owner/nhóm test thật T1–T10 trên web (đã deploy e8afd92 / frontend 5f35125d), báo lỗi. Gồm cả việc còn từ 29/11:
+      thử bằng tài khoản thật tải file, Hỏi AI, Đọc.
+- [ ] G1 viết tay (owner quyết số bài), rồi M1–M8, M15, M13, M9, M16, M17; Claude gom bảng/biểu đồ cho từng mục 4.x.
+
+## G. Rà soát tối ưu từng chức năng trước khi đo (owner yêu cầu 02/12 tối: duyệt plan từng phần, xong cả 9 phần rồi code một lần)
+### Phần 1 — Xử lý tài liệu (owner duyệt cả 6)
+- [x] 1.1 + 1.6 Chia đoạn theo câu/đoạn văn + đầu đoạn ghi tên tài liệu và trang; cờ, mặc định cách cũ; đo M10 rồi chọn (đổi → xử lý lại tài liệu cũ, hỏi trước)
+- [x] 1.2 Cờ model + độ nét cho mô tả hình (`CAPTION_MODEL`, `CAPTION_DETAIL`, `doc_cost --caption-model/--caption-detail`); đo thật bằng doc_cost (~0,05 USD, hỏi trước) — CHƯA ĐO
+- [x] 1.3 Bộ nhớ đệm OCR + mô tả hình dùng chung mọi người (khóa = băm nội dung trang/hình, lưu R2)
+- [x] 1.4 Bỏ dòng lặp trên quá nửa số trang (đầu/cuối trang; chỉ trang đủ dài; số chỉ gộp khi là số trang — "Câu 5:" giữ). Kèm: sửa lỗi chập chờn "Invalid storage key" (LocalStorage dùng abspath thay resolve)
+- [x] 1.5 OCR trang scan và mô tả hình chạy song song (chung giới hạn đồng thời)
+### Phần 2 — Hỏi AI (owner duyệt cả 3)
+- [x] 2.1 Câu hỏi nối tiếp: gộp 2 lượt tìm bằng RRF (hiện gộp bằng điểm vector, mất tìm kiếm lai) + 1 lần embedding cho cả 2 câu
+- [x] 2.2 Ghép đoạn liền nhau cùng tài liệu, bỏ phần gối lặp, xếp theo trang trước khi đưa AI
+- [x] 2.3 Cờ: gửi hình thẳng vào lượt trả lời (bỏ lượt xem hình riêng); đo M14 rồi chọn
+- (2.1, 2.2, 2.3 dùng chung đường tìm kiếm nên cũng áp cho phần Đọc)
+### Phần 3 — Đọc (owner duyệt)
+- [x] 3.1 Dùng lại bản tóm tắt cũ khi cùng khoảng trang và tài liệu chưa xử lý lại; "tóm tắt lại" → tóm tắt mới
+### Phần 4 — Lộ trình + Học (owner duyệt)
+- [x] 4.1 Dò chủ đề trên văn bản đã ghép đoạn, bỏ phần gối (~20% rẻ hơn)
+### Phần 5 — Quiz (owner duyệt)
+- [x] 5.1 Lọc câu gần trùng (so theo cặp tiếng liền nhau + cùng đáp án đúng); ngưỡng 0,3 (24 cặp mẫu: bắt 12/12 câu lặp, 0/12 nhầm; 0,7 chỉ bắt 3/12) — `app/services/near_duplicate.py`, test 3 đạt
+- [x] 5.2 Lịch ôn (đã thay HLR bằng FSRS): owner chọn (b) — huấn luyện lại ép hệ số "số lần sai" ≤ 0, chép trọng số vào app (`hlr_weights.json`)
+      Đã làm: `fit_hlr(max_theta=...)` + cờ `--wrong-not-positive`, test 14 đạt; chạy 500k lượt: θ = (4,069; 0,598; −0,097),
+      MAE 0,1425 / AUC 0,548 / log-loss 0,606 (không ràng buộc: 0,1426 / 0,542 / 0,609); kết quả cũ ở `results/truoc-rang-buoc/`.
+      Trọng số này cho câu vừa sai ôn lại sau ~3,5 ngày (app hiện ~1 giờ) → owner chốt (02/12): **app thay bằng FSRS,
+      báo cáo chỉ nói FSRS** (code nghiên cứu HLR vẫn để trong repo). Plan 5.2-FSRS (owner duyệt 02/12; xong — pytest 652 đạt, 1 bỏ qua):
+  - [x] a. Thêm `fsrs==6.3.4` (MIT, Python thuần) vào `requirements.txt`
+  - [x] b. `app/services/forgetting.py` viết lại theo FSRS-6 tham số mặc định: chạy lại các lượt làm (thời điểm, đúng/sai
+        → Good/Again) của từng câu; tắt bước học theo phút, tắt fuzz; giữ nhớ 90%; kẹp lịch 1 giờ – 60 ngày như hiện tại
+  - [x] c. `quiz_service.py`: `_answer_history` trả danh sách lượt làm có thời điểm (QuizAnswer.created_at), lịch ôn và
+        "mức nắm chủ đề" dùng FSRS; `REVIEW_MODEL` = `fsrs` (mặc định) | `ladder`; bỏ HLR và `hlr_weights_path` khỏi app
+  - [x] d. Viết lại `tests/test_forgetting_app.py` (sai → vài giờ, đúng liên tiếp → giãn dần, ladder vẫn chọn được,
+        mức nắm yếu trước) + chạy toàn bộ pytest
+  - [x] e. Sửa ghi chú liên quan (PROJECT-OVERVIEW, model `review.py`, router docstring) — không đổi CSDL
+  - [x] f. Sửa `docs/suon-bao-cao.md` (1.6, 1.7.3, 3.5, 4.6, 4.11.3) và `docs/huong-dan-test-va-do.md` (M11) theo FSRS
+- [x] 5.3 Đo M11 trên dữ liệu thật Duolingo (owner chọn 02/12) — owner duyệt 02/12, xong:
+  - [x] a. `research/forgetting/eval_fsrs.py`: đọc ~3 triệu lượt đầu, xếp theo (người học, từ) + thời gian; mỗi lượt sau lượt
+        đầu: FSRS dự đoán khả năng nhớ từ các lượt trước (đúng hết phiên → Good, còn sai → Again), so với tỉ lệ nhớ thật
+  - [x] b. Chia theo thời gian như cũ (90% đầu / 10% cuối); trên cùng các lượt kiểm tra: hằng số, bậc thang cũ của app, FSRS-6
+        mặc định → MAE, AUC, log-loss + biểu đồ hiệu chỉnh; ghi `results/fsrs/ket-qua.md`, `.csv`, `.png`
+  - [x] c. Test với dữ liệu giả (FSRS phải tốt hơn hằng số trên dữ liệu sinh từ chính đường cong quên) — chạy pytest research
+  - [x] d. Chạy thật (trên máy, 0 USD), báo số; sửa dòng M11 trong `huong-dan-test-va-do.md`
+  - Hạn chế sẽ ghi: lịch sử trước khi dữ liệu bắt đầu không có thời điểm → thay bằng 1 lượt giả (báo riêng nhóm có lượt trước); chưa tối ưu tham số (cần torch)
+  - Kết quả (3 triệu lượt, 43 giây; `results/fsrs/ket-qua.md`): nhóm có lượt trước (149 745 lượt): FSRS MAE 0,106 / AUC 0,547 /
+    log-loss 0,613; bậc thang cũ 0,126 / 0,547 / 0,704; hằng số 0,170 / 0,5 / 0,314. Tất cả 300k lượt: FSRS 0,169 / 0,555 / 0,529;
+    bậc thang 0,314 / 0,554 / 1,584. FSRS tốt hơn bậc thang về MAE, log-loss; AUC ngang nhau; log-loss vẫn thua hằng số
+    (dữ liệu nghiêng về nhớ ~0,9, FSRS dự đoán quá tự tin) → ghi vào hạn chế.
+### Phần 6 — Chấm bài (owner duyệt cả 3, lưu ý chi phí model + ảnh thường đi qua Messenger/Zalo)
+- [x] 6.1 (code xong, CHƯA ĐO — đo cần hỏi owner + ước chi phí; `run_photos --solve-model --structure-model`, báo cáo có cột token suy luận) Cờ model cho bước giải/kiểm và tách câu; tương thích gpt-4.1 / gpt-5-mini (max_completion_tokens, không temperature, reasoning_effort thấp). Đo bo-1..5: bảng USD thật/bài (gồm token suy luận) + đúng/sai so bản đúng + thời gian; hỏi trước khi chạy; mặc định giữ gpt-4o
+- [x] 6.2 (`frontend/features/essay/services/shrink-image.ts`, 2048 px, JPEG 85%) Nén ảnh trên máy chỉ khi ảnh lớn (cạnh dài > 2048 hoặc > ~1,5 MB); ảnh đã qua Messenger/Zalo (nhỏ sẵn) gửi nguyên, không nén lại
+- [x] 6.3 (code xong, cờ `EXAM_SPLIT_PAGES` tắt mặc định; chỉ trang bài làm ≥ 1000×1400 px dọc; CHƯA ĐO — `run_photos --split-pages`) Cắt đôi trang viết tay chỉ khi ảnh đủ nét để có lợi (cạnh ngắn ảnh gốc lớn hơn mức OpenAI giữ lại); cờ, đo cùng 6.1
+- (Không nhắc ảnh nhỏ — owner chọn)
+### Phần 7 — Lỗi hay gặp (owner duyệt cả 3)
+- [x] 7.1 Lưu + hiện kết quả chấm trước, gắn lỗi chạy nền sau
+- [x] 7.2 Xếp chủ đề theo số lần sai giảm dần theo thời gian (nửa đời 30 ngày); vẫn hiện số lần sai
+- [x] 7.3 Gộp tên chủ đề chỉ khác dấu câu / khoảng trắng / hoa-thường
+### Phần 8–9 — Hôm nay/Sổ điểm, hạ tầng (owner duyệt 9.1; 9.2 giữ Render thức và 9.3 gzip: KHÔNG làm)
+- [x] 9.1 Chuyển các API hỏi CSDL đồng bộ trong hàm async sang luồng phụ (gồm API Hôm nay)
+### Cá nhân hoá chấm bài — bổ sung (owner duyệt P1, P2)
+- [x] P1 (API `GET /exams/submissions/{id}/mistakes`, `topic-hint.tsx`) Trang kết quả chấm: câu sai thuộc chủ đề đã sai trước đó → "Bạn đã sai chủ đề này N lần" + nút tạo quiz luyện (hiện khi gắn lỗi chạy nền xong)
+- [x] P2 (`weak-topics-card.tsx` ở cột phải Hôm nay, ẩn khi chưa có lỗi) Trang Hôm nay: thẻ 1–3 chủ đề yếu nhất (xếp theo 7.2) + nút tạo quiz
+### Thứ tự code (một lần, sau khi duyệt đủ 9 phần)
+- [x] Z1 Xử lý tài liệu + tìm kiếm + Đọc + Lộ trình (1.x, 2.x, 3.1, 4.1)  - [x] Z2 Quiz (5.1, 5.2)  - [x] Z3 Chấm bài (6.x, chưa đo)
+- [x] Z4 Lỗi hay gặp + cá nhân hoá (7.x, P1, P2)  - [x] Z5 9.1 (22 route không await → `def`; `spawn` gọi được từ luồng phụ)  - [x] Z6 pytest 663 + 1 bỏ qua, unit 68, tsc, eslint 0 lỗi, build, 18 bộ bấm thử 0 lỗi (03/12); cập nhật hướng dẫn đo (cờ mới, phép đo A/B)
+- [x] Z7 Rút gọn PROJECT-OVERVIEW.md 563 → 252 dòng (owner chọn từng mục 03/12)

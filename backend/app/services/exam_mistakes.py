@@ -4,7 +4,10 @@ the learner sees which topics and kinds of mistakes keep coming back, and can
 make a quiz on a topic."""
 import json
 import logging
+import re
+import unicodedata
 from collections import Counter, defaultdict
+from datetime import datetime
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -27,6 +30,27 @@ ERROR_TYPES = {
 }
 
 
+# G 7.2: an old mistake counts less in the ranking - half as much after 30 days
+HALF_LIFE_DAYS = 30
+_NOT_WORD = re.compile(r"[\W_]+", re.UNICODE)
+
+
+def topic_key(topic: str) -> str:
+    """G 7.3: names that differ only in punctuation, spaces or case are one
+    topic ("Tích phân - diện tích" = "tích phân: diện tích")."""
+    return " ".join(_NOT_WORD.sub(" ", unicodedata.normalize("NFC", topic).casefold()).split())
+
+
+def _name(items) -> str:
+    """The spelling of a topic used most often (the latest one on a tie)."""
+    counts = Counter(item.topic for item in items)
+    return max(counts, key=lambda name: (counts[name], -next(i for i, item in enumerate(items) if item.topic == name)))
+
+
+def _weight(items, now: datetime) -> float:
+    return sum(0.5 ** (max((now - item.created_at).total_seconds(), 0) / 86400 / HALF_LIFE_DAYS) for item in items)
+
+
 class TaggedMistake(BaseModel):
     id: str = Field(max_length=48)
     topic: str = Field(min_length=1, max_length=120)
@@ -45,8 +69,13 @@ def missed(analysis: AnalysisOut) -> list:
 
 def known_topics(db, user_id: UUID, limit: int = 40) -> list[str]:
     """The learner's topics so far, most used first (B3: the tagger reuses them)."""
-    rows = db.query(ExamMistake.topic).filter(ExamMistake.user_id == user_id).all()
-    return [topic for topic, _ in Counter(topic for (topic,) in rows).most_common(limit)]
+    rows = (db.query(ExamMistake).filter(ExamMistake.user_id == user_id)
+            .order_by(ExamMistake.created_at.desc()).all())
+    groups: dict[str, list] = defaultdict(list)
+    for row in rows:
+        groups[topic_key(row.topic)].append(row)
+    ordered = sorted(groups.values(), key=lambda items: -len(items))
+    return [_name(items) for items in ordered[:limit]]
 
 
 async def tag_mistakes(analysis: AnalysisOut, known: list[str] | None = None) -> list[TaggedMistake]:
@@ -101,21 +130,25 @@ def save_mistakes(db, user_id: UUID, submission_id: UUID, tagged: list[TaggedMis
 
 
 def mistakes_summary(db, user_id: UUID, recent: int = 10) -> dict:
-    """Topics and kinds of mistakes that keep coming back, most frequent first."""
+    """Topics and kinds of mistakes that keep coming back. Topics are ranked
+    by their mistakes with older ones counting less (G 7.2: half as much
+    after HALF_LIFE_DAYS); the plain count is shown too."""
     rows = db.query(ExamMistake).filter(ExamMistake.user_id == user_id).order_by(ExamMistake.created_at.desc()).all()
     by_topic: dict[str, list[ExamMistake]] = defaultdict(list)
     for row in rows:
-        by_topic[row.topic.casefold()].append(row)
+        by_topic[topic_key(row.topic)].append(row)
+    now = datetime.utcnow()
     topics = sorted((
         {
-            "topic": items[0].topic,
+            "topic": _name(items),
             "count": len(items),
+            "weight": round(_weight(items, now), 3),
             "papers": len({item.submission_id for item in items}),
             "last_at": items[0].created_at,
             "error_types": dict(Counter(item.error_type for item in items).most_common()),
         }
         for items in by_topic.values()
-    ), key=lambda item: (-item["count"], -item["last_at"].timestamp()))
+    ), key=lambda item: (-item["weight"], -item["count"], -item["last_at"].timestamp()))
     return {
         "total": len(rows),
         "error_types": [
@@ -128,3 +161,14 @@ def mistakes_summary(db, user_id: UUID, recent: int = 10) -> dict:
             "error_type": row.error_type, "summary": row.summary, "created_at": row.created_at,
         } for row in rows[:recent]],
     }
+
+
+def paper_mistakes(db, user_id: UUID, submission_id: UUID) -> list[dict]:
+    """P1: the mistakes found in one paper, each with how many times the
+    learner has got its topic wrong in all papers (this one included)."""
+    rows = db.query(ExamMistake).filter(ExamMistake.user_id == user_id).all()
+    counts = Counter(topic_key(row.topic) for row in rows)
+    return [{
+        "question_id": row.question_id, "topic": row.topic, "error_type": row.error_type,
+        "summary": row.summary, "times": counts[topic_key(row.topic)],
+    } for row in rows if row.submission_id == submission_id]

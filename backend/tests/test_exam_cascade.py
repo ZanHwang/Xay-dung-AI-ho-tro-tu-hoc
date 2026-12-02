@@ -105,3 +105,31 @@ def test_matching_answers_can_use_its_own_model(monkeypatch, match_model, expect
     ]))
     assert models["Ghép bài"] == {expected}
     assert models["Xác định"] == {"strong-model"} and models["Tự giải"] == {"strong-model"}
+
+
+def test_solving_and_structure_can_use_their_own_models(monkeypatch):
+    # G 6.1: a cheaper / reasoning model per text step; reading and grading stay as they were
+    from tests.test_exams import model_response
+    from app.schemas.exam import PageReading
+    monkeypatch.setattr(settings, "exam_vision_model", "strong-model")
+    monkeypatch.setattr(settings, "exam_match_model", "")
+    monkeypatch.setattr(settings, "exam_solve_model", "solve-model")
+    monkeypatch.setattr(settings, "exam_structure_model", "structure-model")
+    fake, models = model_response(), {}
+
+    async def model(prompt, image=None):
+        models.setdefault(prompt.split()[0] + " " + prompt.split()[1], set()).add(EXAM_MODEL.get() or settings.exam_vision_model)
+        return await fake(prompt, image)
+
+    monkeypatch.setattr(exam_grading, "exam_json", model)
+    asyncio.run(exam_grading.analyze_submission([], page_readings=[
+        PageReading(role="exam", file="de", page=1, readable=True, text="Câu 1 (2 điểm): A hoặc B\nCâu 2 (8 điểm): Giải x."),
+        PageReading(role="answer", file="bai", page=1, readable=True, text="Câu 1: A\nCâu 2: $x=2$ vì chia cả hai vế",
+                    choices=[{"label": "1", "selected_options": ["A"]}]),
+    ]))
+    assert models["Xác định"] == {"structure-model"}
+    assert models["Tự giải"] == {"solve-model"} and models["Kiểm chứng"] == {"solve-model"}
+    assert models["Ghép bài"] == {"strong-model"}
+    others = set().union(*(m for k, m in models.items() if k not in ("Xác định", "Tự giải", "Kiểm chứng")))
+    assert others == {"strong-model"}  # grading itself is unchanged
+    assert EXAM_MODEL.get() == ""

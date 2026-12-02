@@ -46,3 +46,17 @@ def test_experiment_and_simulation_run(tmp_path, monkeypatch):
     monkeypatch.setattr("sys.argv", ["x", "--days", "20", "--items", "20"])
     simulate.main()
     assert "HLR, ôn khi" in (tmp_path / "results" / "mo-phong.md").read_text(encoding="utf-8")
+
+
+def test_wrong_weight_can_be_kept_at_most_zero():
+    # G 5.2: data where wrong answers seem to lengthen memory (as in Duolingo)
+    rng = np.random.default_rng(2)
+    n = 20000
+    right, wrong = rng.integers(0, 12, n), rng.integers(0, 6, n)
+    X = np.column_stack([np.ones(n), np.sqrt(1 + right), np.sqrt(1 + wrong)])
+    h = 2.0 ** (X @ np.array([1.0, 0.5, 0.8]))
+    delta = rng.uniform(0.05, 3.0, n) * h
+    y = 2.0 ** (-delta / h)
+    assert fit_hlr(X, delta, y, epochs=600)[2] > 0
+    theta = fit_hlr(X, delta, y, epochs=600, max_theta=[None, None, 0.0])
+    assert theta[2] <= 0.0

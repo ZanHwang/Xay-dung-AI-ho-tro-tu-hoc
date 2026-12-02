@@ -103,7 +103,7 @@ def material(monkeypatch):
     """Document search and the whole-document read, recorded."""
     seen = {"searches": [], "whole": [], "hits": 12}
 
-    async def search(self, query, user_id, document_ids=None, limit=5, score_threshold=None):
+    async def search(self, query, user_id, document_ids=None, limit=5, score_threshold=None, vector=None):
         seen["searches"].append({"query": query, "threshold": score_threshold, "limit": limit})
         return [{"id": f"s{i}", "content": f"[Trang {i}] về {query}", "document_name": "Week5.pdf", "score": 0.5}
                 for i in range(min(limit, seen["hits"]))]
@@ -206,7 +206,8 @@ def test_topics_come_from_every_part_of_a_long_document(sessions, world, monkeyp
     listed, merged = [], []
 
     async def chunks(user_id, document_id):
-        return [{"content": "x" * 1000, "chunk_index": i} for i in range(100)]  # 100,000 characters
+        # 100,000 characters; each chunk starts differently (no overlap to drop)
+        return [{"content": f"{i:04d}" + "x" * 996, "chunk_index": i} for i in range(100)]
 
     async def list_topics(subject, text, part, parts):
         listed.append((part, parts, len(text)))

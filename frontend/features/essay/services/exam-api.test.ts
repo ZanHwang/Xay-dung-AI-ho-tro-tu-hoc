@@ -28,3 +28,13 @@ test("personal exam uploads use multipart with every image in the selected order
   assert.equal((await examApi.personal([exam], [first, second], [official])).id, "personal");
   assert.equal(request.mock.callCount(), 1);
 });
+
+test("a paper's mistakes are asked of its own submission (P1)", async (t) => {
+  t.mock.method(globalThis, "fetch", async (input: string) => {
+    assert.match(input, /\/exams\/submissions\/abc\/mistakes$/);
+    return Response.json({ ready: false, items: [{ question_id: "2", topic: "Tích phân", error_type: "tinh_toan", summary: "", times: 3 }] });
+  });
+  const data = await examApi.paperMistakes("abc");
+  assert.equal(data.ready, false);
+  assert.equal(data.items[0].times, 3);
+});

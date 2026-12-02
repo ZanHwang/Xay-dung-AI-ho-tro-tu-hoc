@@ -4,6 +4,8 @@ import { ScanText } from "lucide-react";
 import { MarkdownContent } from "@/features/tutor/components/markdown-content";
 import type { ExamKind, Points, Question, Submission, SubmissionSummary } from "../services/exam-api";
 import { ExamOriginals, fileRoles } from "./exam-files";
+import { usePaperMistakes } from "../hooks/use-paper-mistakes";
+import { TopicHint, useSubjects } from "./topic-hint";
 
 const kinds: Record<ExamKind, string> = {
   multiple_choice: "Trắc nghiệm",
@@ -61,6 +63,8 @@ export function ExamResult({ result }: { result: Submission }) {
   const correctCount = verdicts.filter((verdict) => verdict.right).length;
   const partlyCount = verdicts.filter((verdict) => verdict.tone === "pill-amber").length;
   const graded = analysis.grades.length > 0;
+  const mistakes = usePaperMistakes(result);
+  const subjects = useSubjects([...mistakes.values()].some((item) => item.times >= 2));
   return (
     <div className="space-y-5">
       <div className="total pb-1">
@@ -109,6 +113,7 @@ export function ExamResult({ result }: { result: Submission }) {
         const grade = gradeById.get(question.id);
         const answer = answerById.get(question.id);
         const review = reviewById.get(question.id);
+        const mistake = mistakes.get(question.id);
         return (
           <article key={question.id} className="graded space-y-3">
             <div className="flex flex-wrap justify-between gap-2">
@@ -167,6 +172,7 @@ export function ExamResult({ result }: { result: Submission }) {
                   <p className="font-semibold">{Number(grade.points) < Number(grade.max_points) ? "Hướng dẫn sửa" : "Lời giải tham khảo"}</p>
                   <MarkdownContent allowImages={false}>{grade.correction}</MarkdownContent>
                 </div>
+                {mistake ? <TopicHint mistake={mistake} subjects={subjects} /> : null}
               </div>
             ) : null}
           </article>

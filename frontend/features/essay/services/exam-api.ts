@@ -1,4 +1,5 @@
 import { ApiError, httpClient } from "@/services/http-client";
+import { shrinkImage } from "./shrink-image";
 
 export type Points = number | string;
 export type ExamKind = "multiple_choice" | "written" | "mixed";
@@ -89,16 +90,29 @@ export interface PageReading {
 export interface MistakesSummary {
   total: number;
   error_types: { type: string; label: string; count: number }[];
-  topics: { topic: string; count: number; papers: number; last_at: string; error_types: Record<string, number> }[];
+  /** Ranked by `weight`: mistakes counted less as they get older (G 7.2). */
+  topics: { topic: string; count: number; weight: number; papers: number; last_at: string; error_types: Record<string, number> }[];
   recent: { submission_id: string; question_id: string; topic: string; error_type: string; summary: string; created_at: string }[];
+}
+
+/** P1: a mistake of one paper and how many times its topic went wrong in all papers. */
+export interface PaperMistake {
+  question_id: string; topic: string; error_type: string; summary: string; times: number;
+}
+
+export interface PaperMistakes {
+  /** false while the mistakes are still being tagged after the grading (G 7.1). */
+  ready: boolean;
+  items: PaperMistake[];
 }
 
 export interface PageConfirm {
   role: FileRole; file: string; page: number; text: string;
 }
 
-function appendFiles(form: FormData, field: UploadRole, files: File[]) {
-  for (const file of files) form.append(`${field}_files`, file);
+async function appendFiles(form: FormData, field: UploadRole, files: File[]) {
+  // G 6.2: large photos are made smaller first; order is kept
+  for (const file of await Promise.all(files.map(shrinkImage))) form.append(`${field}_files`, file);
 }
 
 const submissionPath = (submissionId: string) => `/exams/submissions/${submissionId}`;
@@ -118,15 +132,16 @@ export const examApi = {
   history: () => requireExamApi(httpClient.get<SubmissionSummary[]>("/exams/history")),
   mistakes: () => requireExamApi(httpClient.get<MistakesSummary>("/exams/mistakes")),
   /** Separate question paper and work, or (`combined`) work done on the paper itself. */
-  personal(exam: File[], answer: File[], official: File[], combined: File[] = []) {
+  async personal(exam: File[], answer: File[], official: File[], combined: File[] = []) {
     const form = new FormData();
-    appendFiles(form, "exam", exam);
-    appendFiles(form, "answer", answer);
-    appendFiles(form, "official", official);
-    appendFiles(form, "combined", combined);
+    await appendFiles(form, "exam", exam);
+    await appendFiles(form, "answer", answer);
+    await appendFiles(form, "official", official);
+    await appendFiles(form, "combined", combined);
     return requireExamApi(httpClient.post<Submission>("/exams/submissions", form));
   },
   submission: (id: string) => httpClient.get<Submission>(submissionPath(id)),
+  paperMistakes: (id: string) => httpClient.get<PaperMistakes>(`${submissionPath(id)}/mistakes`),
   regradePersonal: (submission: Submission) => requireExamApi(
     httpClient.post<Submission>(`${submissionPath(submission.id)}/regrade`, { revision: submission.revision }),
   ),

@@ -90,7 +90,7 @@ def searches(monkeypatch):
     """Document search: records each query; returns one chunk per document."""
     seen = []
 
-    async def search(self, query, user_id, document_ids=None, limit=5, score_threshold=None):
+    async def search(self, query, user_id, document_ids=None, limit=5, score_threshold=None, vector=None):
         seen.append({"query": query, "document_ids": document_ids, "score_threshold": score_threshold})
         return [
             {"id": f"c-{d}", "content": "[Trang 2] nội dung tài liệu.", "document_name": "tai-lieu.pdf",
@@ -390,7 +390,7 @@ def test_removing_an_unsent_pdf_removes_its_document(client, no_background, monk
 def test_a_follow_up_also_searches_with_the_previous_question(monkeypatch):
     calls = []
 
-    async def search(self, query, user_id, document_ids=None, limit=5, score_threshold=None):
+    async def search(self, query, user_id, document_ids=None, limit=5, score_threshold=None, vector=None):
         calls.append(query)
         if "\n" in query:
             return [{"id": "on-topic", "content": "lemmatization", "score": 0.65}]

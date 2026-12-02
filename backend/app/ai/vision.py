@@ -18,7 +18,7 @@ from typing import Optional
 import httpx
 
 from app.ai.errors import AIAccountError, AIServiceError, AITruncatedError, account_error
-from app.ai.llm import _http
+from app.ai.llm import _http, model_params
 from app.config import settings
 
 OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
@@ -180,11 +180,11 @@ async def _call(
             }
         )
     content.append({"type": "text", "text": prompt})
+    model = model or settings.vision_model
     payload = {
-        "model": model or settings.vision_model,
+        "model": model,
         "messages": [{"role": "user", "content": content}],
-        "temperature": temperature,
-        "max_tokens": max_tokens,
+        **model_params(model, max_tokens, temperature),
     }
     if structured:
         payload["response_format"] = {"type": "json_object"}
@@ -282,9 +282,17 @@ async def transcribe_chat_image(image: bytes, mime: str) -> Optional[str]:
     )
 
 
+def caption_setup() -> str:
+    """Model and detail of figure captions (G 1.2), part of the shared cache key."""
+    return f"{settings.caption_model or settings.vision_model}-{settings.caption_detail or 'auto'}"
+
+
 async def caption_figure(figure_png: bytes, mime: str = "image/png") -> Optional[str]:
     """Describe a figure/chart so its content becomes searchable text."""
-    return await _call(CAPTION_PROMPT, figure_png, mime, raise_account_errors=True)
+    return await _call(
+        CAPTION_PROMPT, figure_png, mime, raise_account_errors=True,
+        model=settings.caption_model or None, detail=settings.caption_detail or None,
+    )
 
 
 async def inspect_figure(question: str, context: str, figure: bytes, mime: str = "image/png") -> Optional[str]:

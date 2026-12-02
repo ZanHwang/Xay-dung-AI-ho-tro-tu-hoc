@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -15,12 +16,12 @@ from app.models import Document, Subject, DocumentStatus, TopicLesson
 from app.schemas.document import DocumentUpdate
 from fastapi import HTTPException, status, UploadFile
 from app.services.storage import storage, document_key, document_prefix, figure_key, run_cache_key
-from app.ai.document_processor import PdfFile, chunk_text
+from app.ai.document_processor import PdfFile, chunk_document, strip_repeated_lines
 from app.ai.errors import AIAccountError
 from app.ai.figures import scanned_page_figure
 from app.ai.qdrant_store import qdrant_store
 from app.ai.vision import (
-    CAPTION_PROMPT_VERSION, FIGURE_LINE, OCR_PROMPT_VERSION, OcrText, caption_figure, ocr_page,
+    CAPTION_PROMPT_VERSION, FIGURE_LINE, OCR_PROMPT_VERSION, OcrText, caption_figure, caption_setup, ocr_page,
 )
 
 log = logging.getLogger(__name__)
@@ -224,6 +225,60 @@ class RunCache:
             await storage.put(self.key, body, "application/json")
         except Exception:
             log.exception("Could not save the run cache %s", self.key)
+
+
+class SharedCache:
+    """G 1.3: OCR text and figure captions shared by EVERY user, keyed by a
+    hash of the page / picture itself (`shared/...` in storage). Two people
+    uploading the same textbook pay for each page once. Nothing leaks: only
+    someone who has exactly that page or picture can reach its text. The key
+    holds the prompt version and the model (and detail), so a change of
+    either reads again instead of reusing. Best-effort both ways: a failed
+    read or write only means the AI is called."""
+
+    @staticmethod
+    def _ocr_key(png: bytes) -> str:
+        return f"shared/ocr/v{OCR_PROMPT_VERSION}-{settings.ocr_model}/{hashlib.sha256(png).hexdigest()}.json"
+
+    @staticmethod
+    def _caption_key(digest: str) -> str:
+        safe = re.sub(r"[^0-9A-Za-z_-]", "", digest)[:128]
+        return f"shared/caption/v{CAPTION_PROMPT_VERSION}-{re.sub(r'[^0-9A-Za-z._-]', '', caption_setup())}/{safe}.txt"
+
+    @classmethod
+    async def ocr(cls, png: bytes) -> Optional[OcrText]:
+        try:
+            raw = await storage.try_get(cls._ocr_key(png))
+            if raw:
+                data = json.loads(raw)
+                return OcrText(data["text"], truncated=bool(data.get("truncated")))
+        except Exception:
+            log.warning("Shared OCR cache unreadable", exc_info=True)
+        return None
+
+    @classmethod
+    async def set_ocr(cls, png: bytes, text: OcrText) -> None:
+        body = json.dumps({"text": str(text), "truncated": bool(getattr(text, "truncated", False))}, ensure_ascii=False)
+        try:
+            await storage.put(cls._ocr_key(png), body.encode("utf-8"), "application/json")
+        except Exception:
+            log.warning("Shared OCR cache not written", exc_info=True)
+
+    @classmethod
+    async def caption(cls, digest: str) -> Optional[str]:
+        try:
+            raw = await storage.try_get(cls._caption_key(digest))
+            return raw.decode("utf-8") if raw else None
+        except Exception:
+            log.warning("Shared caption cache unreadable", exc_info=True)
+            return None
+
+    @classmethod
+    async def set_caption(cls, digest: str, caption: str) -> None:
+        try:
+            await storage.put(cls._caption_key(digest), caption.encode("utf-8"), "text/plain; charset=utf-8")
+        except Exception:
+            log.warning("Shared caption cache not written", exc_info=True)
 
 
 class DocumentService:
@@ -572,34 +627,19 @@ class DocumentService:
             # deleted, at most `limit` calls were already on their way.
             async with limit:
                 png = await run_in_threadpool(pdf.render, page_no)
-                text = await ocr_page(png) if png else None
+                if not png:
+                    return None
+                text = await SharedCache.ocr(png)
+                shared = text is not None
+                if text is None:
+                    text = await ocr_page(png)
                 # Kept before anything else can stop this run: it is paid for.
                 if text is not None:
                     await cache.set_ocr(page_no, text)
+                    if not shared:
+                        await SharedCache.set_ocr(png, text)
                 await self._still_there(document_id)
             return text
-
-        ocr_texts = dict(zip(scanned, await _all(read_page(p) for p in scanned)))
-        result.ocr_total = len(scanned)
-        result.ocr_failed = sum(1 for text in ocr_texts.values() if text is None)
-        result.ocr_truncated = sum(1 for text in ocr_texts.values() if getattr(text, "truncated", False))
-
-        text_parts: List[str] = []
-        figure_pages = set()
-        for page_no, text, _ in pages:
-            read = ocr_texts.get(page_no)
-            if read:
-                # A scanned page: the OCR text (it includes whatever the
-                # thin text layer had).
-                text_parts.append(f"[Trang {page_no}]\n{read}")
-                if FIGURE_LINE in read:
-                    figure_pages.add(page_no)
-            elif text:
-                # A text page - or a scanned one whose OCR failed: its thin
-                # text layer is better than nothing (still counted as failed).
-                text_parts.append(f"[Trang {page_no}]\n{text}")
-        result.chunks = await run_in_threadpool(chunk_text, "\n\n".join(text_parts))
-        result.figures = [_scanned_figure(chunk, figure_pages) for chunk in result.chunks]
 
         # 2. Embedded figures on the other pages, each picture once.
         found = await run_in_threadpool(pdf.figures, set(scanned))
@@ -612,17 +652,53 @@ class DocumentService:
                 filename = f"{index:03d}.png"
                 await storage.put(figure_key(user_id, document_id, filename), image, "image/png")
                 caption = cache.caption(info["digest"])
-                fresh = caption is None
-                if fresh:
-                    caption = await caption_figure(image, "image/png")
+                if caption is None:
+                    caption = await SharedCache.caption(info["digest"])
+                    shared = caption is not None
+                    if caption is None:
+                        caption = await caption_figure(image, "image/png")
                     if caption is not None:
                         await cache.set_caption(info["digest"], caption)
+                        if not shared:
+                            await SharedCache.set_caption(info["digest"], caption)
                     await self._still_there(document_id)
             ok = caption is not None
             text = caption if ok else f"Hình trên trang {info['page']} (không mô tả được)."
             return f"[Trang {info['page']}]\n[Mô tả hình {index + 1}]\n{text}", filename, ok
 
-        described = await _all(describe(i, info) for i, info in enumerate(found))
+        # G 1.5: OCR and figure captions share the slots and run at once.
+        async def read_all() -> list:
+            return await _all(read_page(p) for p in scanned)
+
+        async def describe_all() -> list:
+            return await _all(describe(i, info) for i, info in enumerate(found))
+
+        read, described = await _all([read_all(), describe_all()])
+        ocr_texts = dict(zip(scanned, read))
+        result.ocr_total = len(scanned)
+        result.ocr_failed = sum(1 for text in ocr_texts.values() if text is None)
+        result.ocr_truncated = sum(1 for text in ocr_texts.values() if getattr(text, "truncated", False))
+
+        page_texts: List[Tuple[int, str]] = []
+        figure_pages = set()
+        for page_no, text, _ in pages:
+            ocr_text = ocr_texts.get(page_no)
+            if ocr_text:
+                # A scanned page: the OCR text (it includes whatever the
+                # thin text layer had).
+                page_texts.append((page_no, str(ocr_text)))
+                if FIGURE_LINE in ocr_text:
+                    figure_pages.add(page_no)
+            elif text:
+                # A text page - or a scanned one whose OCR failed: its thin
+                # text layer is better than nothing (still counted as failed).
+                page_texts.append((page_no, text))
+        # G 1.4: running headers / footers out before chunking.
+        page_texts = await run_in_threadpool(strip_repeated_lines, page_texts)
+        joined = "\n\n".join(f"[Trang {page_no}]\n{text}" for page_no, text in page_texts if text)
+        result.chunks = await run_in_threadpool(chunk_document, joined)
+        result.figures = [_scanned_figure(chunk, figure_pages) for chunk in result.chunks]
+
         for item in described:
             if item is None:
                 continue

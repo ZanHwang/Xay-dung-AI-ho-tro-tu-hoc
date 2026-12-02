@@ -17,7 +17,9 @@ import statistics
 import numpy as np
 
 from common.env import RESEARCH_DIR
-from rag_eval.chunking import chunk_chars, chunk_sentences, page_sentences, pages_of
+from rag_eval.chunking import (
+    chunk_chars, chunk_like_app, chunk_sentences, page_sentences, pages_of, strip_repeated_lines,
+)
 from rag_eval.metrics import hit_at_k, reciprocal_rank
 from rag_eval.openai_client import cost_report, embed, shorten
 from rag_eval.pdf_text import document_text, pdf_pages
@@ -30,6 +32,15 @@ CHUNKERS = {
     "ký tự 500/100 (app hiện tại)": lambda text: chunk_chars(text, 500, 100),
     "ký tự 1000/200": lambda text: chunk_chars(text, 1000, 200),
     "câu ~1000": lambda text: chunk_sentences(page_sentences(text), 1000, 1),
+}
+# G 1.1 / 1.4 / 1.6: the same document text with running headers / footers
+# removed ("bỏ dòng lặp"), the app's sentence chunker, and the document name
+# in front of each chunk for its embedding only ("+ tên tài liệu").
+CLEAN_CHUNKERS = {
+    "ký tự 500/100 + bỏ dòng lặp": (lambda text: chunk_chars(text, 500, 100), False),
+    "câu ~500 (app) + bỏ dòng lặp": (lambda text: chunk_like_app(text, 500), False),
+    "câu ~1000 (app) + bỏ dòng lặp": (lambda text: chunk_like_app(text, 1000), False),
+    "câu ~1000 (app) + bỏ dòng lặp + tên tài liệu": (lambda text: chunk_like_app(text, 1000), True),
 }
 DIMS = (768, 1536)
 POOL = 50  # candidates of each method that the hybrid merges
@@ -71,13 +82,17 @@ def main() -> None:
     args = parser.parse_args()
     questions = load_questions()
     docs = sorted((DATA / "docs").glob("*.pdf"))
-    texts = {doc.name: document_text(pdf_pages(doc)) for doc in docs}
+    pages = {doc.name: pdf_pages(doc) for doc in docs}
+    texts = {name: document_text(p) for name, p in pages.items()}
+    clean_texts = {name: document_text(strip_repeated_lines(p)) for name, p in pages.items()}
     print(f"{len(questions)} câu hỏi, {len(docs)} tài liệu")
     question_vectors = embed([q["cau_hoi"] for q in questions])
     table, detail = [], []
-    for chunker_name, chunker in CHUNKERS.items():
+    variants = [(name, chunker, texts, False) for name, chunker in CHUNKERS.items()]
+    variants += [(name, chunker, clean_texts, title) for name, (chunker, title) in CLEAN_CHUNKERS.items()]
+    for chunker_name, chunker, source, with_title in variants:
         chunks, chunk_docs = [], []
-        for name, text in texts.items():
+        for name, text in source.items():
             for chunk in chunker(text):
                 chunks.append(chunk)
                 chunk_docs.append(name)
@@ -85,7 +100,7 @@ def main() -> None:
         print(f"- {chunker_name}: {len(chunks)} đoạn")
         bm25 = BM25().fit([tokenize(c) for c in chunks])
         bm25_rankings = [top_k(bm25.scores(tokenize(q["cau_hoi"])), POOL) for q in questions]
-        full = embed(chunks)
+        full = embed([f"{doc}\n{c}" for doc, c in zip(chunk_docs, chunks)] if with_title else chunks)
         common = BM25().fit([tokenize_content(c) for c in chunks])
         common_rankings = [top_k(common.scores(tokenize_content(q["cau_hoi"])), POOL) for q in questions]
         runs = {("BM25", "-"): bm25_rankings, ("BM25 bỏ từ phổ biến", "-"): common_rankings}

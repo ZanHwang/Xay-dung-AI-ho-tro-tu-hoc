@@ -1,40 +1,48 @@
-"""Forgetting model in the app (H10): review waits from half-life regression
-over the learner's own answer history, and "mức nắm chủ đề" per topic."""
-import json
+"""Forgetting model in the app (G 5.2): review waits from FSRS over the
+learner's own answers and their times, and "mức nắm chủ đề" per topic."""
 from datetime import datetime, timedelta
-
-import pytest
 
 from app.config import settings
 from app.models import Quiz, QuizQuestion, Review
+from app.models.quiz_result import QuizAnswer
 from app.services import forgetting
 from tests.test_path import client, learner, sessions  # noqa: F401 (fixtures)
 
+T0 = datetime(2026, 1, 1, 8)
 
-@pytest.fixture(autouse=True)
-def fresh_weights():
-    forgetting.theta.cache_clear()
-    yield
-    forgetting.theta.cache_clear()
+
+def replay(pattern):
+    """Answer at each due time: pattern of True (right) / False (wrong)."""
+    answers, now = [], T0
+    for correct in pattern:
+        answers.append((now, correct))
+        now += forgetting.review_interval(answers)
+    return answers
 
 
 def test_waits_grow_with_right_answers_and_shrink_with_wrong_ones():
-    once, twice, five = (forgetting.review_interval(n, 0) for n in (1, 2, 5))
-    assert once < twice < five
-    assert forgetting.review_interval(0, 1) == forgetting.MIN_INTERVAL
-    assert forgetting.review_interval(3, 1) < forgetting.review_interval(3, 0)
-    assert forgetting.review_interval(500, 0) == forgetting.review_interval(5000, 0) <= forgetting.MAX_INTERVAL  # half-life capped
-    assert 0.89 < forgetting.recall(2, 0, forgetting.review_interval(2, 0).total_seconds() / 86400) < 0.91
+    once, twice, three = (forgetting.review_interval(replay([True] * n)) for n in (1, 2, 3))
+    assert once < twice < three
+    wrong = forgetting.review_interval(replay([False]))
+    assert timedelta(hours=1) < wrong < timedelta(hours=12)  # FSRS-6: about 5 hours
+    assert timedelta(days=1) < once < timedelta(days=4)  # about 2.3 days
+    assert forgetting.review_interval(replay([True, True, False])) < once  # a lapse starts over short
+    assert forgetting.review_interval(replay([True] * 8)) == forgetting.MAX_INTERVAL
+    assert forgetting.review_interval([]) == forgetting.MIN_INTERVAL
 
 
-def test_trained_weights_are_used_when_the_file_is_there(tmp_path, monkeypatch):
-    weights = tmp_path / "hlr_weights.json"
-    weights.write_text(json.dumps({"feature_names": forgetting.FEATURE_NAMES, "theta": [1.0, 0.5, -0.5]}))
-    monkeypatch.setattr(settings, "hlr_weights_path", str(weights))
-    assert forgetting.theta() == (1.0, 0.5, -0.5)
-    forgetting.theta.cache_clear()
-    weights.write_text("not json")
-    assert forgetting.theta() == forgetting.DEFAULT_THETA
+def test_recall_falls_to_the_target_at_the_due_time():
+    answers = replay([True, True])
+    due = answers[-1][0] + forgetting.review_interval(answers)
+    assert abs(forgetting.recall(answers, due) - forgetting.TARGET_RECALL) < 0.005
+    assert forgetting.recall(answers, answers[-1][0]) > 0.999
+    assert forgetting.recall(answers, due + timedelta(days=30)) < forgetting.TARGET_RECALL
+    assert forgetting.recall([]) == 0.0
+
+
+def test_answers_out_of_order_give_the_same_card():
+    answers = replay([True, False, True])
+    assert forgetting.review_interval(list(reversed(answers))) == forgetting.review_interval(answers)
 
 
 def quiz(learner, topic, n=2):
@@ -57,15 +65,16 @@ def waits(learner):
 
 
 def test_a_submitted_quiz_is_scheduled_by_the_forgetting_model(learner, monkeypatch):
-    monkeypatch.setattr(settings, "review_model", "hlr")
+    monkeypatch.setattr(settings, "review_model", "fsrs")
     _, quiz_id, (right, wrong) = quiz(learner, "Quang hợp")
     before = datetime.now()
     submit(learner, quiz_id, {right: 0, wrong: 1})
     due = waits(learner)
-    # right once -> about a day; wrong -> the minimum hour (times are Vietnam time, +7h)
+    # right once -> about 2.3 days; wrong -> about 5 hours (times are Vietnam time, +7h)
     right_wait = due[right] - before
     wrong_wait = due[wrong] - before
-    assert right_wait - wrong_wait > timedelta(hours=20)
+    assert right_wait - wrong_wait > timedelta(days=1)
+    assert wrong_wait < timedelta(hours=7 + 12)
 
 
 def test_the_old_ladder_can_still_be_chosen(learner, monkeypatch):
@@ -77,7 +86,7 @@ def test_the_old_ladder_can_still_be_chosen(learner, monkeypatch):
 
 
 def test_topic_mastery_is_weakest_first(learner, monkeypatch):
-    monkeypatch.setattr(settings, "review_model", "hlr")
+    monkeypatch.setattr(settings, "review_model", "fsrs")
     subject, quiz_a, (a1, a2) = quiz(learner, "Hô hấp")
     _, quiz_b, (b1, b2) = quiz(learner, "Quang hợp")
     submit(learner, quiz_a, {a1: 1, a2: 1})
@@ -85,6 +94,8 @@ def test_topic_mastery_is_weakest_first(learner, monkeypatch):
     with learner.sessions() as db:  # answered 2 days ago
         for row in db.query(Review).filter(Review.user_id == learner.id):
             row.updated_at = datetime.utcnow() - timedelta(days=2)
+        for answer in db.query(QuizAnswer):
+            answer.created_at = datetime.utcnow() - timedelta(days=2)
         db.commit()
     data = learner.client.get("/api/quizzes/mastery", headers=learner.headers).json()
     assert [item["topic"] for item in data] == ["Hô hấp", "Quang hợp"]

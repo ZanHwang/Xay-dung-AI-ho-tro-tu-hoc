@@ -24,7 +24,10 @@ class LocalStorage:
         self.root = Path(root).resolve()
 
     def _path(self, key: str) -> Path:
-        path = (self.root / key).resolve()
+        # abspath, not resolve(): on Windows resolve() sometimes answers with a
+        # "\\?\" prefix while another thread is creating the same folder, and
+        # the check below then refused a valid key (the old flaky test).
+        path = Path(os.path.abspath(self.root / key))
         if self.root not in path.parents:
             raise ValueError(f"Invalid storage key: {key}")
         return path

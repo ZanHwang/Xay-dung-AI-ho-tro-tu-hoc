@@ -33,13 +33,14 @@ def get_chat_service(db: Session = Depends(get_db)) -> ChatService:
 
 
 @router.get("/path/continue", response_model=ContinueTopicResponse)
-async def get_continue_topic(
+def get_continue_topic(
     current_user: User = Depends(get_current_user),
     service: PathService = Depends(get_path_service),
 ):
     """The topic "Học tiếp" offers across all subjects, a few other roads,
     and why there is nothing to continue (see PathService.continue_topic).
-    Async: it may start a background topic backfill on the event loop."""
+    It may start a background topic backfill (spawn starts it on the event
+    loop from this thread-pool route, G 9.1)."""
     return service.continue_topic(current_user.id)
 
 
@@ -86,7 +87,7 @@ async def get_topic_lesson(
 
 
 @router.get("/{subject_id}/path/documents/{document_id}/topics/{topic}/chat", response_model=list[MessageResponse])
-async def get_topic_chat_history(
+def get_topic_chat_history(
     subject_id: UUID,
     document_id: UUID,
     topic: str,

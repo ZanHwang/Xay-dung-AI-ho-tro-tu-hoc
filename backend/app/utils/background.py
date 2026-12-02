@@ -9,6 +9,8 @@ import asyncio
 import logging
 from typing import Coroutine, Set
 
+import anyio
+
 _tasks: Set[asyncio.Task] = set()
 log = logging.getLogger(__name__)
 
@@ -19,9 +21,19 @@ def _done(task: asyncio.Task) -> None:
         log.warning("Background task failed: %r", task.exception())
 
 
-def spawn(coro: Coroutine) -> asyncio.Task:
-    """Run `coro` in the background, holding a reference until it ends."""
+def _start(coro: Coroutine) -> asyncio.Task:
     task = asyncio.create_task(coro)
     _tasks.add(task)
     task.add_done_callback(_done)
     return task
+
+
+def spawn(coro: Coroutine) -> asyncio.Task:
+    """Run `coro` in the background, holding a reference until it ends.
+    Also from a plain `def` route (G 9.1: FastAPI runs those in its thread
+    pool): the task is then started on the event loop."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return anyio.from_thread.run_sync(_start, coro)
+    return _start(coro)

@@ -15,6 +15,7 @@ import { ScoreRow, dayMonth } from "@/features/grades/components/score-row";
 import { useOpenResult } from "@/features/quiz/hooks/use-open-result";
 import { TopicLearnDialog } from "@/features/path/components/topic-learn-dialog";
 import { QuizOverlay } from "@/features/quiz/components/quiz-overlay";
+import { WeakTopicsCard } from "@/features/essay/components/weak-topics-card";
 import type { NavKey } from "@/features/workspace/types";
 import type { Conversation } from "@/features/tutor/types";
 import type { Quiz } from "@/features/quiz/types";
@@ -214,6 +215,9 @@ export function DashboardPage({
       </div>
 
       <div className="today-side">
+        {/* P2: the weakest topics from graded papers, with a quiz to practise */}
+        <WeakTopicsCard subjects={subjects} onOpenAll={() => onNavigate("essay")} />
+
         <section className="dash-block" aria-labelledby="dash-grades">
           <div className="block-head">
             <h2 id="dash-grades" className="block-title">Sổ điểm</h2>

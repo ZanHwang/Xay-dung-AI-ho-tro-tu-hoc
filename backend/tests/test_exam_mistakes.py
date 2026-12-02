@@ -88,3 +88,81 @@ def test_known_topics_are_offered_for_reuse(monkeypatch):
     asked.clear()
     asyncio.run(tag_mistakes(analysis()))
     assert "dùng lại" not in asked[0][0]
+
+
+def test_the_result_is_saved_before_the_mistakes_are_tagged(exam_db, monkeypatch):
+    # G 7.1: tagging (one more AI call) no longer delays the result
+    from sqlalchemy.orm import Session
+    from app.models.exam import ExamSubmission
+    from app.services import exam_service
+    engine, client = exam_db
+    install_exam_schema(engine)
+    _, auth = account(engine, "Học sinh")
+    monkeypatch.setattr(exam_grading, "exam_json", model_response())
+    seen = []
+
+    async def generate(prompt, **kwargs):
+        with Session(engine) as db:
+            row = db.query(ExamSubmission).one()
+            seen.append((json.loads(row.analysis)["state"], row.id in exam_service._tagging))
+        return json.dumps({"mistakes": [{"id": "2", "topic": "Phương trình", "error_type": "tinh_toan"}]})
+
+    monkeypatch.setattr(llm.llm_manager, "generate", generate)
+    body = client.post("/api/exams/submissions", files=uploads(), headers=auth).json()
+    assert seen == [("graded", True)]
+    paper = client.get(f"/api/exams/submissions/{body['id']}/mistakes", headers=auth).json()
+    assert paper["ready"] is True
+    assert [(i["question_id"], i["topic"], i["times"]) for i in paper["items"]] == [("2", "Phương trình", 1)]
+    _, stranger = account(engine, "Người khác")
+    assert client.get(f"/api/exams/submissions/{body['id']}/mistakes", headers=stranger).status_code == 404
+
+
+def test_topics_differing_only_in_punctuation_or_case_are_one():
+    # G 7.3
+    from app.services.exam_mistakes import topic_key
+    assert topic_key("Tích phân - diện tích") == topic_key("tích phân: diện  tích") == "tích phân diện tích"
+    assert topic_key("Đạo hàm") != topic_key("Đạo hàm cấp hai")
+
+
+def _mistakes(db_rows):
+    from types import SimpleNamespace
+    from uuid import uuid4
+    paper = uuid4()
+    return [SimpleNamespace(topic=t, error_type="tinh_toan", summary="", submission_id=paper, question_id=str(i),
+                            created_at=at) for i, (t, at) in enumerate(db_rows)]
+
+
+class FakeQuery:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def filter(self, *args):
+        return self
+
+    def order_by(self, *args):
+        return self
+
+    def all(self):
+        return sorted(self.rows, key=lambda r: r.created_at, reverse=True)
+
+
+class FakeDb:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def query(self, *args):
+        return FakeQuery(self.rows)
+
+
+def test_recent_mistakes_rank_above_more_numerous_old_ones():
+    # G 7.2: 3 mistakes 4 months ago weigh less than 2 this week; counts still shown
+    from datetime import datetime, timedelta
+    from app.services.exam_mistakes import known_topics, mistakes_summary
+    now = datetime.utcnow()
+    rows = _mistakes([("Lượng giác", now - timedelta(days=120))] * 3
+                     + [("Tích phân - diện tích", now - timedelta(days=2)), ("tích phân: diện tích", now - timedelta(days=1))])
+    summary = mistakes_summary(FakeDb(rows), None)
+    assert [(t["topic"], t["count"]) for t in summary["topics"]] == [("tích phân: diện tích", 2), ("Lượng giác", 3)]
+    assert 1.9 < summary["topics"][0]["weight"] < 2 and summary["topics"][1]["weight"] < 0.2
+    # the tagger is offered one name per topic
+    assert sorted(known_topics(FakeDb(rows), None)) == ["Lượng giác", "tích phân: diện tích"]

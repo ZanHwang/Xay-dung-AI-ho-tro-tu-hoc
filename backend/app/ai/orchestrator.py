@@ -3,7 +3,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 from uuid import UUID
 from app.ai.rag import RAGPipeline
 from app.ai.llm import llm_manager, MATH_RULE
-from app.ai.figures import inspect_top_figure
+from app.ai.figures import figure_for_answer, inspect_top_figure
 from app.config import settings
 
 
@@ -86,7 +86,7 @@ class AIOrchestrator:
                 user_id, message, history, conversation_history, document_ids, search_hint, on_status,
             )
             if prepared is not None:
-                prepared.images = list(images or [])
+                prepared.images = list(images or []) + prepared.images
                 return prepared
         # Plain chat (or nothing relevant found in the documents): a thin
         # passthrough - history as a proper multi-turn messages array.
@@ -125,7 +125,14 @@ class AIOrchestrator:
         # Query-time vision: when a top hit carries a figure, let the vision
         # model look at the ACTUAL image and fold its analysis into the
         # context (see figures.inspect_top_figure for the limits).
-        figure_note = await inspect_top_figure(user_id, message, search_results, on_status=on_status)
+        figure_note, figure_images, figure_line = None, [], None
+        if settings.rag_figure_in_answer:
+            # G 2.3: the answer call looks at the figure itself (no extra call)
+            found = await figure_for_answer(user_id, search_results, on_status=on_status)
+            if found is not None:
+                figure_images, figure_line = [found[0]], found[1]
+        else:
+            figure_note = await inspect_top_figure(user_id, message, search_results, on_status=on_status)
 
         # The document context (and figure analysis) are the "material" for
         # this turn, so they live in the CURRENT user message; history stays a
@@ -133,11 +140,13 @@ class AIOrchestrator:
         prompt_parts = [f"Câu hỏi: {message}", f"\n{context}"]
         if figure_note:
             prompt_parts.append(f"\nPHÂN TÍCH HÌNH (do mô hình thị giác nhìn ảnh gốc): {figure_note}")
+        if figure_line:
+            prompt_parts.append(f"\n{figure_line}")
         # temperature 0.3 keeps RAG answers tighter and more document-grounded
         # than plain chat's default 0.7.
         return PreparedAnswer(
             prompt="\n\n".join(prompt_parts), system_prompt=SYSTEM_PROMPT_RAG,
-            history=history, mode="rag", sources=sources, temperature=0.3,
+            history=history, mode="rag", sources=sources, temperature=0.3, images=figure_images,
         )
 
     async def answer(self, prepared: PreparedAnswer) -> str:

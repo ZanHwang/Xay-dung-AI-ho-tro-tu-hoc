@@ -58,7 +58,11 @@ async def reading_ask_stream(
 
             rng = await service.summary_range(document, data)
             figure_note = None
-            if rng is not None:
+            # G 3.1: this range was summarized before -> that summary, at once
+            reused = service.cached_summary(document, user_id, rng, data.question) if rng is not None else None
+            if reused is not None:
+                prepared = None
+            elif rng is not None:
                 await on_status(f"Đang tóm tắt trang {rng[0]}–{rng[1]}…")
                 prepared = await service.prepare_summary_answer(document, rng, on_status)
             else:
@@ -70,12 +74,16 @@ async def reading_ask_stream(
             # below checks out a verified one. Every write so far is committed.
             db.rollback()
             pieces = []
-            async for piece in ai_orchestrator.answer_stream(prepared):
-                pieces.append(piece)
-                await emit("delta", {"text": piece})
+            if reused is not None:
+                pieces.append(reused)
+                await emit("delta", {"text": reused})
+            else:
+                async for piece in ai_orchestrator.answer_stream(prepared):
+                    pieces.append(piece)
+                    await emit("delta", {"text": piece})
             answer = "".join(pieces)
             if rng is not None:
-                result = service.save_summary(document_id, user, rng, answer, data.question)
+                result = service.save_summary(document_id, user, rng, answer, data.question, reused=reused is not None)
             else:
                 sources = prepared.sources or []
                 service.save_exchange(
@@ -90,7 +98,7 @@ async def reading_ask_stream(
 
 
 @router.get("/{document_id}/annotations", response_model=List[ReadingAnnotationResponse])
-async def reading_list_annotations(
+def reading_list_annotations(
     document_id: UUID,
     current_user: User = Depends(get_current_user),
     service: ReadingService = Depends(get_reading_service),
@@ -105,7 +113,7 @@ async def reading_list_annotations(
     response_model=ReadingAnnotationResponse,
     status_code=status.HTTP_201_CREATED,
 )
-async def reading_create_annotation(
+def reading_create_annotation(
     document_id: UUID,
     data: ReadingAnnotationCreate,
     current_user: User = Depends(get_current_user),
@@ -119,7 +127,7 @@ async def reading_create_annotation(
     "/{document_id}/annotations/{annotation_id}",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-async def reading_delete_annotation(
+def reading_delete_annotation(
     document_id: UUID,
     annotation_id: UUID,
     current_user: User = Depends(get_current_user),
@@ -138,7 +146,7 @@ async def reading_delete_annotation(
     "/{document_id}/chat-history",
     response_model=List[ReadingChatMessageResponse],
 )
-async def reading_list_chat_history(
+def reading_list_chat_history(
     document_id: UUID,
     current_user: User = Depends(get_current_user),
     service: ReadingService = Depends(get_reading_service),

@@ -20,6 +20,16 @@ from app.schemas.quiz import QuizSubmit
 from app.config import settings
 from app.utils.dates import now_hcm
 from app.services.forgetting import recall, review_interval
+from app.services.near_duplicate import is_repeat
+
+
+def _correct_text(options_json, correct: Optional[int]) -> Optional[str]:
+    """A stored question's correct option as text (None when unreadable)."""
+    try:
+        options = json.loads(options_json) if isinstance(options_json, str) else list(options_json or [])
+        return str(options[correct]) if correct is not None and 0 <= correct < len(options) else None
+    except (ValueError, TypeError, IndexError):
+        return None
 
 logger = logging.getLogger(__name__)
 
@@ -259,21 +269,20 @@ class QuizService:
         return result
 
     def _answer_history(self, user_id: UUID, question_ids: list) -> dict:
-        """(times right, times wrong) of each question for this learner, the
-        answers being submitted now included."""
+        """Every answer this learner gave to each question, as (time, right?)
+        oldest first - the answers being submitted now included."""
         self.db.flush()
         rows = (
-            self.db.query(
-                QuizAnswer.question_id,
-                func.sum(case((QuizAnswer.is_correct.is_(True), 1), else_=0)),
-                func.count(QuizAnswer.id),
-            )
+            self.db.query(QuizAnswer.question_id, QuizAnswer.created_at, QuizAnswer.is_correct)
             .join(QuizResult, QuizResult.id == QuizAnswer.quiz_result_id)
             .filter(QuizResult.user_id == user_id, QuizAnswer.question_id.in_(question_ids))
-            .group_by(QuizAnswer.question_id)
+            .order_by(QuizAnswer.created_at)
             .all()
         )
-        return {question_id: (int(right or 0), int(total) - int(right or 0)) for question_id, right, total in rows}
+        history: dict = {}
+        for question_id, created_at, is_correct in rows:
+            history.setdefault(question_id, []).append((created_at or datetime.utcnow(), bool(is_correct)))
+        return history
 
     def mastery(self, user_id: UUID, subject_id: Optional[UUID] = None) -> list:
         """Mức nắm chủ đề (H10): for each topic, the mean chance (forgetting
@@ -292,12 +301,12 @@ class QuizService:
         now = now_hcm()
         topics: dict = {}
         for review, topic in rows:
-            right, wrong = history.get(review.question_id, (1 if review.last_correct else 0, 0 if review.last_correct else 1))
+            # no stored answers (older data): the review row's last answer;
             # updated_at / created_at are UTC (datetime.utcnow), unlike next_review
-            seen = review.updated_at or review.created_at or datetime.utcnow()
-            days = max((datetime.utcnow() - seen).total_seconds(), 0) / 86400
+            answers = history.get(review.question_id) or [
+                (review.updated_at or review.created_at or datetime.utcnow(), bool(review.last_correct))]
             item = topics.setdefault((topic or "Chưa có chủ đề").strip(), {"recall": [], "due": 0})
-            item["recall"].append(recall(right, wrong, days))
+            item["recall"].append(recall(answers))
             item["due"] += 1 if review.next_review <= now else 0
         out = [{
             "topic": topic, "mastery": round(sum(v["recall"]) / len(v["recall"]), 3),
@@ -342,14 +351,14 @@ class QuizService:
         }
 
         last_stage = len(REVIEW_SCHEDULE) - 1
-        # H10: with the forgetting model the wait comes from how often this
-        # learner got the question right / wrong (this answer included);
+        # G 5.2: with FSRS the wait comes from this learner's answers to the
+        # question and when they were given (this answer included);
         # "ladder" keeps the fixed ladder.
-        history = self._answer_history(user_id, list(by_question)) if settings.review_model == "hlr" else {}
+        history = self._answer_history(user_id, list(by_question)) if settings.review_model == "fsrs" else {}
 
         def wait(question_id, stage: int) -> timedelta:
             if question_id in history:
-                return review_interval(*history[question_id])
+                return review_interval(history[question_id])
             return REVIEW_SCHEDULE[stage]
 
         for question_id, is_correct in by_question.items():
@@ -537,8 +546,8 @@ class QuizService:
         subject = self._verify_subject_ownership(subject_id, user_id)
         topic = topic.strip() if (topic and not all_knowledge) else None
 
-        seen = {
-            q.question_text
+        recent = [
+            q
             for quiz in (
                 self.db.query(Quiz)
                 .options(selectinload(Quiz.questions))
@@ -549,7 +558,10 @@ class QuizService:
             )
             for q in quiz.questions
             if q.question_text
-        }
+        ]
+        seen = {q.question_text for q in recent}
+        # G 5.1: (question, correct answer) of those, for the near-repeat check
+        earlier = [(q.question_text, _correct_text(q.options, q.correct_answer)) for q in recent]
 
         document_ids = [document_id] if document_id else self._ready_document_ids(user_id, subject_id)
         context = await self._quiz_context(user_id, document_ids, topic, num_questions)
@@ -565,12 +577,13 @@ class QuizService:
             if remaining <= 0:
                 break
             fresh = await self._generate_verified_ai_questions(
-                subject, topic, remaining, difficulty, exclude, context,
+                subject, topic, remaining, difficulty, exclude, context, earlier,
             )
             if not fresh:
                 break
             pool.extend(fresh)
             exclude |= {q["question_text"] for q in fresh}
+            earlier += [(q["question_text"], q["options"][q["correct_answer"]]) for q in fresh]
 
         chosen = pool[:num_questions]
         if not chosen:
@@ -628,6 +641,7 @@ class QuizService:
         difficulty,
         seen_texts: set,
         context: str,
+        earlier: Optional[List[Tuple[str, Optional[str]]]] = None,
     ) -> List[dict]:
         """`count` NEW questions for the subject (narrowed to `topic` when
         given), written from `context` when there is one. The whole set is
@@ -651,10 +665,16 @@ class QuizService:
             options = [str(o) for o in (q.get("options") or [])[:4]]
             if not text or len(options) < 2 or text in seen_texts or any(c["question_text"] == text for c in candidates):
                 continue
+            correct = self._normalize_correct(q.get("correct_answer", 0), len(options))
+            # G 5.1: the same question in other words (same correct answer) -
+            # dropped before the paid check
+            known = list(earlier or []) + [(c["question_text"], c["options"][c["correct_answer"]]) for c in candidates]
+            if is_repeat(text, options[correct], known):
+                continue
             candidates.append({
                 "question_text": text,
                 "options": options,
-                "correct_answer": self._normalize_correct(q.get("correct_answer", 0), len(options)),
+                "correct_answer": correct,
                 "explanation": (q.get("explanation") or "").strip() or None,
             })
         if not candidates:
@@ -687,8 +707,13 @@ class QuizService:
         chunks = await qdrant_store.document_chunks(user_id, document.id)
         parts: List[List[str]] = [[]]
         size = 0
+        previous = ""
         for chunk in chunks:
-            content = chunk["content"].strip()
+            # G 4.1: only what the chunk adds to the one before it (chunks
+            # overlap: ~20% of the text was sent twice)
+            raw = chunk["content"]
+            content = RAGPipeline.new_part(previous, raw).strip() if previous else raw.strip()
+            previous = raw
             if not content:
                 continue
             if parts[-1] and size + len(content) > TOPIC_PART_CHARS:

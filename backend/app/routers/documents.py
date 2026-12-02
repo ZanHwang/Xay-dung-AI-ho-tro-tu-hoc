@@ -27,7 +27,7 @@ def get_document_service(db: Session = Depends(get_db)) -> DocumentService:
 
 
 @router.get("/", response_model=DocumentListResponse)
-async def get_documents(
+def get_documents(
     subject_id: Optional[UUID] = Query(None, description="Filter by subject"),
     status_filter: Optional[str] = Query(None, description="Filter by status"),
     limit: int = Query(50, ge=1, le=100),
@@ -100,7 +100,7 @@ async def upload_document(
 
 
 @router.get("/{document_id}", response_model=DocumentResponse)
-async def get_document(
+def get_document(
     document_id: UUID,
     current_user: User = Depends(get_current_user),
     service: DocumentService = Depends(get_document_service)
@@ -199,7 +199,7 @@ async def get_document_page_image(
 
 
 @router.get("/{document_id}/status", response_model=DocumentStatusResponse)
-async def get_document_status(
+def get_document_status(
     document_id: UUID,
     current_user: User = Depends(get_current_user),
     service: DocumentService = Depends(get_document_service)
@@ -226,7 +226,7 @@ async def delete_document(
 
 
 @router.post("/{document_id}/reprocess", response_model=DocumentResponse)
-async def reprocess_document(
+def reprocess_document(
     document_id: UUID,
     current_user: User = Depends(get_current_user),
     service: DocumentService = Depends(get_document_service)
@@ -241,7 +241,7 @@ async def reprocess_document(
 
 
 @router.post("/{document_id}/topics/retry", response_model=DocumentResponse)
-async def retry_document_topics(
+def retry_document_topics(
     document_id: UUID,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),

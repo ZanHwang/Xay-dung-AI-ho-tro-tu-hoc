@@ -23,11 +23,31 @@ Kết quả đo lưu ở `D:\WORKSPACE\do an\ket-qua-do\` (ngoài repo, không c
 | Chi phí | C3: **lưu đáp án AI tự giải theo nội dung câu**, dùng chung mọi người; câu trùng không giải lại | Lần nộp lại nhanh, rẻ hơn |
 | Cá nhân hoá | Tab **"Lỗi hay gặp"**: chủ đề nên ôn, loại lỗi, lỗi gần đây, nút **"Tạo quiz luyện chủ đề này"** | Trang Chấm bài |
 | Hỏi AI | **Tìm kiếm lai** vector + BM25 (bỏ từ phổ biến), gộp bằng RRF (tắt bằng `RAG_HYBRID=false`); **xếp hạng lại bằng gpt-4o-mini** có sẵn nhưng TẮT (`RAG_RERANK=true` để bật — chỉ bật nếu M10 thấy tốt hơn) | Câu trả lời trích đúng đoạn hơn khi hỏi thuật ngữ hiếm |
-| Quiz | **Lịch ôn theo mô hình quên HLR** (tắt bằng `REVIEW_MODEL=ladder`) + **"Mức nắm chủ đề"** trong tab Quiz của môn | Tab Quiz của môn |
+| Quiz | **Lịch ôn theo FSRS-6** (tắt bằng `REVIEW_MODEL=ladder`) + **"Mức nắm chủ đề"** trong tab Quiz của môn | Tab Quiz của môn |
 
 Biến cấu hình mới (đều có mặc định trong code, không bắt buộc đặt trên Render): `EXAM_READ_MODEL` (mặc định
 `gpt-4o-mini`, chỉ cho trang chữ in; để trống = chỉ dùng gpt-4o), `EXAM_MATCH_MODEL` (để trống; đo A/B ở M3), `RAG_RERANK` (tắt), `EXAM_REVIEW_BEFORE_GRADING` (mặc định bật), `RAG_HYBRID` (bật),
-`RAG_RRF_K` (60), `REVIEW_MODEL` (`hlr`), `HLR_WEIGHTS_PATH` (`hlr_weights.json`).
+`RAG_RRF_K` (60), `REVIEW_MODEL` (`fsrs`).
+
+Đợt rà soát mục G (02–03/12/2026, chi tiết `docs/ke-hoach-hoan-thien.md` mục G) — **đang chạy trên app** không cần cờ:
+bỏ dòng đầu/chân trang lặp khi xử lý tài liệu; bộ nhớ đệm OCR/mô tả hình dùng chung theo nội dung trang; OCR và mô tả
+hình chạy song song; tìm kiếm câu hỏi nối tiếp nhúng 2 câu một lần + gộp RRF; ghép đoạn liền kề khi đưa vào câu trả lời;
+Đọc dùng lại bản tóm tắt cũ (gõ "tóm tắt lại" để làm mới); Lộ trình bỏ phần chồng lấn giữa các đoạn; quiz lọc câu gần
+trùng (cặp tiếng liền nhau + cùng đáp án); lịch ôn FSRS; nén ảnh bài làm lớn ngay trên máy (> 2048 px hoặc > 1,5 MB);
+kết quả chấm hiện trước, gắn lỗi chạy nền; "Lỗi hay gặp" xếp theo lỗi gần đây nặng hơn (nửa đời 30 ngày) và gộp tên
+chủ đề chỉ khác dấu câu/hoa-thường; gợi ý "Bạn đã sai chủ đề này N lần" ở kết quả chấm; thẻ "Chủ đề nên ôn" ở Hôm nay.
+
+**Cờ mới, mặc định TẮT / giữ như cũ — chỉ bật sau khi đo (M18):**
+
+| Cờ | Mặc định | Bật để |
+|---|---|---|
+| `CHUNK_MODE` / `CHUNK_TARGET` | `chars` / 1000 | `sentences`: chia đoạn theo câu (**đổi thì phải lập chỉ mục lại tài liệu — hỏi trước**) |
+| `EMBED_TITLE` | tắt | thêm tên tài liệu vào phần nhúng của mỗi đoạn (cũng cần lập chỉ mục lại) |
+| `RAG_FIGURE_IN_ANSWER` | tắt | gửi hình liên quan kèm câu hỏi cho model trả lời, thay bước "xem hình" riêng |
+| `CAPTION_MODEL` / `CAPTION_DETAIL` | trống (= model đọc ảnh, `auto`) | mô tả hình bằng model rẻ hơn / ảnh `low` |
+| `EXAM_SOLVE_MODEL` / `EXAM_STRUCTURE_MODEL` | trống (= `EXAM_VISION_MODEL`) | bước giải + kiểm đáp án / bước tách câu dùng model khác (gpt-4.1, gpt-5-mini…) |
+| `REASONING_EFFORT` | `low` | mức suy nghĩ của model gpt-5 / o (chỉ có tác dụng với các model đó) |
+| `EXAM_SPLIT_PAGES` | tắt | đọc trang bài làm viết tay nét (≥ 1000×1400 px, dọc) thành nửa trên + nửa dưới |
 
 Bảng mới trên Neon (tạo tự động khi máy chủ khởi động): `exam_key_cache` (đã có), `exam_mistakes`.
 
@@ -117,22 +137,22 @@ tạo — **nhờ Claude soạn từ ảnh, bạn duyệt** (không tốn tiền
 | M8 | **Câu bị giữ lại** | số câu "cần kiểm tra"; trong đó bao nhiêu thật sự do đọc sai / thiếu hình / SymPy lệch | `review_items` trong `result.json`, đối chiếu ảnh | 0 | 4.7 |
 | M9 | **Thời gian phản hồi trên web** | giây đến khi có kết quả: Hỏi AI (tự đo trong M14), tạo quiz, chấm 1 bài (đọc → xem bản đọc → chấm) | trên web thật, tạo quiz và chấm bài mỗi loại 5 lần, bấm giờ hoặc F12 → Network; ghi Excel | ~0,3 USD | 4.9 |
 | M10 | **Tìm kiếm (RAG)** | hit@1, @3, @5, @8, MRR của: vector, BM25, BM25 bỏ từ phổ biến, lai (RRF), lai bỏ từ phổ biến, lai + xếp hạng lại; theo cách chia đoạn và số chiều | `cd backend\research` → `python -m rag_eval.make_questions --n 120` (~0,02 USD) → **duyệt** `questions.csv` (Claude lọc trước, bạn xem lại; cột giu, viết lại ~1/3) → `python -m rag_eval.run_eval --rerank-dim 1536` (~0,15 USD) | ~0,2 USD | 4.3 |
-| M11 | **Mô hình quên** | MAE, AUC, log-loss: hằng số / bậc thang / hồi quy logistic / HLR; mô phỏng 60 ngày: số lần ôn và mức nhớ trung bình bậc thang so HLR | Claude tải dữ liệu Duolingo (doi:10.7910/DVN/N8XJME, ~361 MB) → `python -m forgetting.run_experiment --data forgetting/data/<file>.csv.gz --nrows 500000` → `python -m forgetting.simulate --days 60 --items 300` | 0 | 4.6 |
+| M11 | **Lịch ôn FSRS** (đã đo 02/12) | MAE, AUC, log-loss của hằng số / bậc thang cũ / FSRS-6 trên 10% lượt cuối của dữ liệu thật Duolingo, riêng nhóm có lượt trước trong dữ liệu | `cd backend\research` → `.venv\Scripts\python -m forgetting.eval_fsrs --data forgetting/data/settles.acl16.learning_traces.13m.csv.gz --nrows 3000000` (43 giây) → `forgetting\results\fsrs\ket-qua.md` | 0 | 4.6 |
 | M12 | **OCR tài liệu** (đã đo) | sai số chữ số, chữ bị sót, giây, USD/trang gpt-4o so mini | có sẵn `ket-qua-do\20261202-1125-ocr\report.md` | 0 | 4.8 |
 | M13 | **Sinh quiz + kiểm duyệt** (đã đo một phần) | bắt câu cài sai, loại oan; phân bố đáp án A/B/C/D trước và **sau khi xáo** | có sẵn `ket-qua-do\20261202-1129-quiz-verifier\report.md`; đo phân bố sau xáo (Claude chạy) | ~0,06 USD | 4.5 |
 | M14 | **Gia sư AI** | % trả lời đúng / đúng một phần / sai (gpt-4o-mini chấm theo đoạn gốc, bạn kiểm tay 10 câu); % trích đúng trang; giây trả lời | sau M10: tải các PDF của bộ câu hỏi vào 1 môn của **tài khoản thử** → `set TUHOC_EMAIL=…` `set TUHOC_PASSWORD=…` → `python -m grading_eval.tutor_eval <url-backend> <subject-id> research\rag_eval\data\questions.csv "D:\WORKSPACE\do an\ket-qua-do" --n 30` | ~0,3 USD | 4.4, 4.9 |
 | M15 | **Cá nhân hoá** | loại lỗi gắn đúng; số tên chủ đề cho mỗi chủ đề thật (1 = gộp được); app chỉ đúng chủ đề yếu nhất | `python -m grading_eval.personalization_eval "D:\WORKSPACE\do an\ket-qua-do"` | ~0,002 USD | 4.6 |
 | M16 | **Kiểm thử phần mềm** | số test backend / frontend, độ phủ code, số bộ bấm thử giao diện | `venv\Scripts\python -m pytest --cov=app` (02/12: 632 test, phủ 88%); frontend `npx tsx --test …` (64); 20 bộ bấm thử (Claude chạy) | 0 | 4.2 |
 | M17 | **Khảo sát người dùng (SUS)** | điểm SUS 0–100 từ 10 câu chuẩn | 5–10 người dùng thử app rồi điền Google Form 10 câu SUS (Claude soạn form + tính điểm) | 0 | 4.10 |
+| M18 | **Phép đo A/B của mục G** (chưa đo; mỗi lần chạy gọi AI thật → hỏi trước, kèm ước chi phí) | (a) mô tả hình: USD, giây/tài liệu theo `CAPTION_MODEL`/`CAPTION_DETAIL`; (b) chia đoạn: hit@k, MRR của 4 cách mới (bỏ dòng lặp, theo câu ~500/~1000, + tên tài liệu) — nằm sẵn trong M10; (c) hình trong câu trả lời: chạy M14 hai lần, tắt/bật `RAG_FIGURE_IN_ANSWER`; (d) model từng bước chấm: M1, USD (có cột token suy luận), giây theo `--solve-model` / `--structure-model`; (e) đọc nửa trang: M1, M2, USD bật/tắt `--split-pages` | (a) `python -m grading_eval.doc_cost <thư mục pdf> "D:\WORKSPACE\do an\ket-qua-do" --caption-model gpt-4o-mini --caption-detail low` (so với lần không cờ); (d)(e) `python -m grading_eval.run_photos <bộ ảnh> "D:\WORKSPACE\do an\ket-qua-do" --solve-model gpt-5-mini --structure-model gpt-4.1-mini` / `--split-pages`. Giá gpt-4.1 / gpt-5 trong `run_typed.PRICES` cần đối chiếu trang giá OpenAI trước khi ghi vào báo cáo | tùy lần chạy | 4.3, 4.4, 4.7, 4.8, 4.9 |
 
-Sau M11: chép `research\forgetting\results\hlr_weights.json` vào `backend\hlr_weights.json` (app tự dùng trọng số đã huấn
-luyện thay cho trọng số mặc định) rồi commit — nhờ Claude kiểm tra trước.
+App dùng FSRS-6 với tham số mặc định (G 5.2) — không còn bước chép trọng số HLR vào app.
 
 ### Thứ tự (một người làm, Claude chạy phần máy) — để không phải đo lại
 1. Deploy → bạn test T1–T10 trên web, báo lỗi → Claude sửa.
 2. **M10 (RAG) trước tiên**: nếu cách chia đoạn khác tốt hơn rõ → lập chỉ mục lại tài liệu (hỏi trước) → mọi số đo về Hỏi AI
    (M14, M9) làm **sau** bước này. Rerank tốt hơn rõ → bật `RAG_RERANK`.
-3. **M11 (mô hình quên)** → đưa `hlr_weights.json` vào app (commit) → sau đó mới chụp "Mức nắm chủ đề" cho báo cáo.
+3. **M11 (lịch ôn FSRS)** theo cách đo đã chốt → chụp "Mức nắm chủ đề" cho báo cáo.
 4. Claude soạn `ban-dung.json` cho bo-1, bo-2, bo-5 → bạn duyệt; bạn viết tay G1 (số bài bạn quyết khi tới bước này).
 5. M1, M2, M6, M7, M8 → M3 → M5 → M4 → M15 → M13 → M14 (sau M10).
 6. M9 và M16 trên bản cuối; M17 nếu kịp (không kịp thì ghi vào hạn chế).

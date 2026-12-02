@@ -20,7 +20,7 @@ from app.schemas.reading import ReadingAskRequest, ReadingAnnotationCreate
 from app.ai.rag import RAGPipeline
 from app.ai.llm import llm_manager
 from app.ai.errors import AIUnavailableError
-from app.ai.figures import inspect_top_figure
+from app.ai.figures import figure_for_answer, inspect_top_figure
 from app.ai.history import trim_history
 from app.ai.orchestrator import PreparedAnswer, ai_orchestrator
 from app.ai.document_processor import PdfFile, pdf_page_count
@@ -59,6 +59,16 @@ _SUMMARY_KEYWORDS = (
     "outline", "so luoc", "viet ve", "noi ve", "chu de",
     "noi dung chinh", "goi y", "luot", "doc luot", "soan",
 )
+
+
+# G 3.1: words asking for a NEW summary instead of the one already made
+# (checked on the _strip()-ed question).
+_RESUMMARIZE = re.compile(r"\b(?:tom tat|tom luoc|lam|viet|soan)\s+(?:lai|moi)\b|\blai tu dau\b")
+
+
+def summary_label(rng: tuple) -> str:
+    """The Q&A history label of a summary - also how cached_summary finds it."""
+    return f"Tóm tắt trang {rng[0]}–{rng[1]}"
 
 
 def _summary_prefilter(question: str) -> bool:
@@ -250,7 +260,14 @@ class ReadingService:
 
         context = self.rag.build_context(data.question, results)
         sources = self.rag.extract_sources(results)
-        figure_note = await inspect_top_figure(user.id, data.question, results, on_status=on_status)
+        figure_note, figure_images, figure_line = None, [], None
+        if settings.rag_figure_in_answer:
+            # G 2.3: the answer call looks at the figure itself (no extra call)
+            found = await figure_for_answer(user.id, results, on_status=on_status)
+            if found is not None:
+                figure_images, figure_line = [found[0]], found[1]
+        else:
+            figure_note = await inspect_top_figure(user.id, data.question, results, on_status=on_status)
 
         prompt_parts: List[str] = [f"Câu hỏi: {data.question}"]
         if data.context_pages:
@@ -262,6 +279,8 @@ class ReadingService:
             prompt_parts.append(
                 f"PHÂN TÍCH HÌNH (do mô hình thị giác nhìn ảnh gốc): {figure_note}"
             )
+        if figure_line:
+            prompt_parts.append(figure_line)
         prepared = PreparedAnswer(
             prompt="\n\n".join(prompt_parts),
             system_prompt=READING_ASK_SYSTEM,
@@ -269,6 +288,7 @@ class ReadingService:
             mode="rag",
             sources=sources,
             temperature=0.3,
+            images=figure_images,
         )
         return prepared, figure_note
 
@@ -509,20 +529,47 @@ class ReadingService:
         ))
         self.db.commit()
 
-    def save_summary(self, document_id: UUID, user: User, rng: tuple, summary: str, question: str) -> Dict[str, Any]:
-        """Keep the summary in the notes panel and in the Q&A history (one
-        commit), and shape the answer."""
-        self.db.add(
-            ReadingAnnotation(
-                user_id=user.id,
-                document_id=document_id,
-                page=rng[0],
-                text=summary,
-                type="summary",
+    def cached_summary(self, document: Document, user_id: UUID, rng: tuple, question: str) -> Optional[str]:
+        """G 3.1: the summary of exactly this page range made earlier, when the
+        document has not changed since (no new processing run, which moves
+        `updated_at`) and the question does not ask for a new one ("tóm tắt
+        lại", "tóm tắt mới", "làm lại")."""
+        if _RESUMMARIZE.search(_strip(question)):
+            return None
+        row = (
+            self.db.query(ReadingChatMessage)
+            .filter(
+                ReadingChatMessage.document_id == document.id,
+                ReadingChatMessage.user_id == user_id,
+                ReadingChatMessage.role == "assistant",
+                ReadingChatMessage.kind == "summary",
+                ReadingChatMessage.label == summary_label(rng),
             )
+            .order_by(ReadingChatMessage.created_at.desc())
+            .first()
         )
+        if row is None or (document.updated_at and row.created_at < document.updated_at):
+            return None
+        return row.content
+
+    def save_summary(
+        self, document_id: UUID, user: User, rng: tuple, summary: str, question: str, *, reused: bool = False,
+    ) -> Dict[str, Any]:
+        """Keep the summary in the notes panel and in the Q&A history (one
+        commit), and shape the answer. A reused summary (cached_summary) is
+        already in the notes panel: only the Q&A history gets it."""
+        if not reused:
+            self.db.add(
+                ReadingAnnotation(
+                    user_id=user.id,
+                    document_id=document_id,
+                    page=rng[0],
+                    text=summary,
+                    type="summary",
+                )
+            )
         self.save_exchange(
-            document_id, user.id, question, summary, kind="summary", label=f"Tóm tắt trang {rng[0]}–{rng[1]}",
+            document_id, user.id, question, summary, kind="summary", label=summary_label(rng),
         )
         return {
             "answer": summary,

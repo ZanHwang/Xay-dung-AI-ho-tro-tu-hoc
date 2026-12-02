@@ -65,6 +65,25 @@ def _wait_seconds(attempt: int, response: Optional[httpx.Response]) -> float:
     return min(2.0 ** attempt, _BACKOFF_CAP_SECONDS)
 
 
+# Reasoning models (gpt-5 family, o-series) take max_completion_tokens - which
+# also covers their hidden reasoning, hence the headroom - and no temperature.
+REASONING_HEADROOM = 4000
+
+
+def is_reasoning_model(model: str) -> bool:
+    return (model or "").lower().startswith(("gpt-5", "o1", "o3", "o4"))
+
+
+def model_params(model: str, max_tokens: int, temperature: float) -> Dict[str, Any]:
+    """The output cap / temperature fields a chat completion of `model` takes (G 6.1)."""
+    if is_reasoning_model(model):
+        return {
+            "max_completion_tokens": max_tokens + REASONING_HEADROOM,
+            "reasoning_effort": settings.reasoning_effort,
+        }
+    return {"temperature": temperature, "max_tokens": max_tokens}
+
+
 class OpenAIProvider:
     """OpenAI chat completions. Never returns a made-up answer: a call that
     cannot be served raises AIAccountError (no quota, bad/missing key) or
@@ -79,15 +98,15 @@ class OpenAIProvider:
         return {"Authorization": f"Bearer {settings.openai_api_key}", "Content-Type": "application/json"}
 
     def _payload(self, prompt: str, kwargs: Dict[str, Any], stream: bool) -> Dict[str, Any]:
+        model = kwargs.get("model") or self.model
         payload = {
-            "model": kwargs.get("model") or self.model,
+            "model": model,
             # messages: full multi-turn list when LLMManager passes one
             # (proper OpenAI roles); else a single user message.
             "messages": kwargs.get("messages") or [{"role": "user", "content": prompt}],
-            "temperature": kwargs.get("temperature", 0.7),
             # 4000 tokens (~3000 words): enough for fuller, multi-step
             # explanations. gpt-4o-mini allows up to 16k output tokens.
-            "max_tokens": kwargs.get("max_tokens", 4000),
+            **model_params(model, kwargs.get("max_tokens", 4000), kwargs.get("temperature", 0.7)),
         }
         if stream:
             payload["stream"] = True
@@ -178,10 +197,14 @@ def _user_content(prompt: str, images: Optional[List[Tuple[bytes, str]]]) -> Any
     if not images:
         return prompt
     parts: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
-    for data, mime in images:
+    for item in images:
+        # (bytes, mime) at low detail; a third item sets the detail (G 2.3:
+        # a document figure sent with the answer is read at "auto").
+        data, mime = item[0], item[1]
+        detail = item[2] if len(item) > 2 else "low"
         parts.append({
             "type": "image_url",
-            "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}", "detail": "low"},
+            "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}", "detail": detail},
         })
     return parts
 

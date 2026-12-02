@@ -50,7 +50,7 @@ def reviews_due_quizzes(
 
 
 @router.get("/dashboard", response_model=DashboardResponse)
-async def get_dashboard(
+def get_dashboard(
     current_user: User = Depends(get_current_user),
     service: ProgressService = Depends(get_progress_service)
 ):

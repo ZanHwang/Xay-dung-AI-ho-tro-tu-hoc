@@ -3,6 +3,7 @@ import json
 import re
 import unicodedata
 from decimal import Decimal
+import contextlib
 import contextvars
 import hashlib
 from typing import Annotated, Protocol, TypeVar
@@ -19,7 +20,7 @@ from app.schemas.exam import (
     AnalysisOut, Criterion, CriterionScore, GradingKey, ObservedChoice, PageReading, Points, PositivePoints, Question,
     QuestionDraft, QuestionGrade, QuestionId, QuestionReview, RecognizedAnswer, Text,
 )
-from app.services.exam_uploads import ExamPage, HANDWRITING_DISABLED_MESSAGE
+from app.services.exam_uploads import ExamPage, HANDWRITING_DISABLED_MESSAGE, page_halves
 from app.services import sympy_check
 from app.services.written_exam import HEADER, NUMBER, QUESTION_LABEL, QUESTION_NUMBER, question_id, parse_numbered_written_exam
 from app.services.written_official import OfficialRubricConflict, parse_written_official
@@ -283,6 +284,34 @@ def by_id(items) -> dict:
     return indexed
 
 
+HALF_PROMPTS = (
+    " Ảnh này là NỬA TRÊN của trang (nửa dưới được đọc riêng). Dòng cuối ảnh có thể bị cắt ngang: "
+    "bỏ dòng bị cắt dở, không đánh dấu [không đọc được] chỉ vì dòng đó.",
+    " Ảnh này là NỬA DƯỚI của trang (nửa trên được đọc riêng). Vài dòng đầu có thể lặp lại cuối nửa trên: "
+    "vẫn chép đủ. Dòng đầu ảnh bị cắt ngang thì bỏ, không đánh dấu [không đọc được] chỉ vì dòng đó.",
+)
+
+
+def merge_halves(top: OcrResult, bottom: OcrResult) -> OcrResult:
+    """One page reading from its two halves (G 6.3): the lines both halves
+    read in their overlap are kept once; marked choices of both, top first."""
+    top_lines, bottom_lines = top.text.splitlines(), bottom.text.splitlines()
+
+    def key(lines: list[str]) -> list[str]:
+        return [" ".join(line.split()) for line in lines]
+
+    overlap = 0
+    for size in range(min(len(top_lines), len(bottom_lines), 12), 0, -1):
+        if key(top_lines[-size:]) == key(bottom_lines[:size]):
+            overlap = size
+            break
+    text = "\n".join(top_lines + bottom_lines[overlap:])[:18000]
+    labels = {choice.label for choice in top.choices}
+    choices = (top.choices + [c for c in bottom.choices if c.label not in labels])[:50]
+    note = " ".join(part for part in (top.reading_note, bottom.reading_note) if part)[:1000]
+    return OcrResult(readable=top.readable and bottom.readable, text=text, reading_note=note, choices=choices)
+
+
 async def read_pages(pages: list[ExamPage], limiter: asyncio.Semaphore) -> list[PageReading]:
     async def read(page: ExamPage) -> PageReading:
         EXAM_TOKENS.set(PAGE_READ_TOKENS)  # this page's own task (asyncio.gather) - other calls keep theirs
@@ -330,13 +359,24 @@ async def read_pages(pages: list[ExamPage], limiter: asyncio.Semaphore) -> list[
             return (result is not None and result.readable and bool(result.text.strip())
                     and "[không đọc được]" not in result.text.lower())
 
-        async def reading(model: str) -> OcrResult | None:
-            EXAM_MODEL.set(model)
+        async def read_image(text: str, image: bytes) -> OcrResult | None:
             try:
                 async with limiter:
-                    return await read_json(OcrResult, prompt, "OCR chưa đọc được trang.", page.image)
+                    return await read_json(OcrResult, text, "OCR chưa đọc được trang.", image)
             except ReviewRequired:
                 return None
+
+        async def reading(model: str) -> OcrResult | None:
+            EXAM_MODEL.set(model)
+            # G 6.3: a sharp handwritten page as a top and a bottom half
+            halves = (await asyncio.to_thread(page_halves, page.image)
+                      if settings.exam_split_pages and page.role == "answer" else None)
+            if halves:
+                top, bottom = await asyncio.gather(read_image(prompt + HALF_PROMPTS[0], halves[0]),
+                                                   read_image(prompt + HALF_PROMPTS[1], halves[1]))
+                if top is not None and bottom is not None:
+                    return merge_halves(top, bottom)
+            return await read_image(prompt, page.image)
 
         try:
             result = None
@@ -483,6 +523,16 @@ def unclear_options(questions: list[Question]) -> dict[str, str]:
                 break
             seen.setdefault(text, letter)
     return held
+
+
+@contextlib.contextmanager
+def exam_model(model: str):
+    """G 6.1: the model of the exam calls made inside ("" = exam_vision_model)."""
+    token = EXAM_MODEL.set(model)
+    try:
+        yield
+    finally:
+        EXAM_MODEL.reset(token)
 
 
 async def read_questions(analysis: AnalysisOut) -> list[Question]:
@@ -1108,8 +1158,9 @@ async def grade_readable_choices(analysis: AnalysisOut) -> None:
         return
 
     exam_pages = transcripts(analysis, "exam")
-    reading = await read_json(
-        PartialExamReading,
+    with exam_model(settings.exam_structure_model):
+        reading = await read_json(
+            PartialExamReading,
         """Tách các câu hiện diện trong OCR của đề thi, kể cả khi một vài câu bị thiếu dữ kiện.
 Giữ nguyên số câu, phép tính và các phương án. Ghi review_reason riêng cho câu có hình
 hoặc đoạn trích chưa được mô tả, chữ số bị mờ, phương án bị thiếu hay dữ kiện mâu thuẫn.
@@ -1121,8 +1172,8 @@ nhãn câu nếu có. Không chép lại bằng lời khác. Câu tự luận c�
 Trả JSON {"questions":[{"id":"1","prompt":"...","options":{"A":"...","B":"..."},"review_reason":"","excerpt":"..."}]}.
 Dữ liệu OCR của đề:
 """ + dump(exam_pages),
-        "Chưa tách được các câu có thể chấm riêng.",
-    )
+            "Chưa tách được các câu có thể chấm riêng.",
+        )
     drafts = by_id(reading.questions)
     if not drafts:
         return
@@ -1165,7 +1216,8 @@ Trả JSON {"keys":[{"id":"1","correct_options":["A"],"solution":"Giải thích 
 """
     async def solve_independently(instruction: str) -> PartialKeyReading:
         try:
-            return await read_json(PartialKeyReading, solve_prompt + instruction + "\n" + dump(candidate_data),
+            with exam_model(settings.exam_solve_model):
+                return await read_json(PartialKeyReading, solve_prompt + instruction + "\n" + dump(candidate_data),
                                    "Chưa kiểm chứng được đáp án trắc nghiệm.")
         except ReviewRequired:
             return PartialKeyReading()
@@ -1405,7 +1457,8 @@ async def analyze_submission(
                 f"Chưa đọc được trang {unreadable.page} của {unreadable.file}. Hãy kiểm tra lại bản gốc hoặc thử lại. " + unreadable.reading_note
             )
         AI_STAGE.set("lay-de")
-        analysis.questions = await read_questions(analysis)
+        with exam_model(settings.exam_structure_model):
+            analysis.questions = await read_questions(analysis)
         # questions the paper lacks something for (P6): held, not solved
         missing_parts = {item.id: item.reason for item in analysis.review_items}
         kinds = {bool(q.options) for q in analysis.questions}
@@ -1427,7 +1480,8 @@ async def analyze_submission(
 
         async def solve():
             AI_STAGE.set("giai-dap-an")
-            return await build_keys(solvable, held, evidence) if solvable.questions else {}
+            with exam_model(settings.exam_solve_model):  # solving + the independent check (G 6.1)
+                return await build_keys(solvable, held, evidence) if solvable.questions else {}
 
         # B2: matching the answers and solving the paper do not depend on each other
         analysis.answers, keys = await asyncio.gather(match_answers(), solve())

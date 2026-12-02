@@ -80,5 +80,7 @@ def test_run_eval_end_to_end_without_openai(tmp_path, monkeypatch, capsys):
     with (tmp_path / "results" / "ket-qua.csv").open(encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
     bm25 = [r for r in rows if r["cách tìm"] == "BM25" and r["nhóm câu"] == "tất cả"]
-    assert len(bm25) == 3 and all(r["n"] == "2" for r in bm25)
+    # one row per way of chunking (the G variants included)
+    assert len(bm25) == len(run_eval.CHUNKERS) + len(run_eval.CLEAN_CHUNKERS) and all(r["n"] == "2" for r in bm25)
+    assert "câu ~1000 (app) + bỏ dòng lặp + tên tài liệu" in report
     assert float(bm25[0]["hit@8"]) == 1.0  # two pages only: every page is found within 8
