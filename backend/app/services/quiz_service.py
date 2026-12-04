@@ -58,11 +58,25 @@ REVIEW_SCHEDULE = [
 # (grading_eval/quiz_verifier.py) A 27, B 9, C 11, D 1 times out of 48 -
 # always guessing "A" passed more than half. Checked questions are shuffled.
 # An option that points at other options ("Cả A và B", "Tất cả các đáp án
-# trên") depends on the order: such a question keeps its order.
+# trên") depends on the order: such a question keeps its order. Option
+# letters count only in capitals and next to a word that names an option or
+# another letter: a lone a, b, c, A or D is a variable in a formula
+# ("F = ma", "ax² + bx + c = 0"), and matching those kept 17 of 48 measured
+# questions unshuffled (04/12/2026, M13).
+_OPTION_WORD = r"(?:đáp án|phương án|lựa chọn|câu|ý|trường hợp|khẳng định|nhận định)"
+_LETTER = r"(?-i:[A-D])"
 _POSITIONAL_OPTION = re.compile(
-    r"\b[A-D]\b|tất cả|cả hai|các đáp án|đáp án trên|phương án trên|đều đúng|đều sai", re.IGNORECASE
+    "|".join((
+        rf"\b{_OPTION_WORD}\s+{_LETTER}\b",                       # "đáp án A", "phương án B"
+        rf"\b{_LETTER}\s*(?:,|và|hoặc|lẫn)\s*{_LETTER}\b",          # "A và B", "A, C"
+        rf"\b{_OPTION_WORD}\s+(?:nêu\s+|kể\s+)?trên\b",             # "các đáp án trên"
+        r"\b(?:tất cả|cả hai|cả ba|cả bốn)\b.*\btrên\b",            # "tất cả các trường hợp trên"
+        r"\bđều\s+(?:đúng|sai)\b",                                  # "cả hai đều sai"
+        rf"\bkhông\s+(?:có\s+)?{_OPTION_WORD}\s+nào\b",            # "không có đáp án nào đúng"
+    )),
+    re.IGNORECASE,
 )
-_LETTER_REFERENCE = re.compile(r"\b(đáp án|phương án|lựa chọn|chọn)\s+([A-D])\b", re.IGNORECASE)
+_LETTER_REFERENCE = re.compile(rf"\b(đáp án|phương án|lựa chọn|chọn)\s+({_LETTER})\b", re.IGNORECASE)
 _SHUFFLE = random.Random()
 
 

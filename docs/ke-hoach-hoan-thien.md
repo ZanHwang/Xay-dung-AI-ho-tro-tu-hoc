@@ -64,6 +64,18 @@ Neon / lập chỉ mục lại Qdrant / deploy → hỏi owner ngay trước khi
       thử bằng tài khoản thật tải file, Hỏi AI, Đọc.
 - [ ] G1 viết tay (owner quyết số bài), rồi M1–M8, M15, M13, M9, M16, M17; Claude gom bảng/biểu đồ cho từng mục 4.x.
 
+## H. Ổn định trước khi đo (owner duyệt 04/12/2026; chấm bài tạm hoãn; S1 giới hạn lượt AI: không làm, ghi ở PROJECT-OVERVIEW mục 6)
+- [x] H1 S5 Xáo đáp án quiz: quy tắc "giữ thứ tự" bắt nhầm biến a, b, c, A, D trong công thức (M13: 17/48 câu không
+      xáo, chọn A vẫn đúng 41,1%) → chỉ giữ khi phương án thật sự nhắc phương án khác; test; chạy lại M13 (0 USD)
+      Xong: `test_quiz_shuffle.py` 6 đạt; M13 sửa xong 1/48 câu giữ thứ tự, chọn A đúng 24,5% (10.000 lần xáo) —
+      `ket-qua-do\20261202-1129-quiz-verifier\phan-bo-sau-xao.txt` (quy tắc cũ), `phan-bo-sau-xao-da-sua.txt`
+- [x] H3 S2 Trang báo lỗi tiếng Việt (`app/error.tsx` cho mọi trang, `app/global-error.tsx`, chung
+      `components/error-screen.tsx`) + bộ bấm thử `errpage` 8/8 (gây lỗi thật ở Hôm nay; tải lại → app mở lại; 390 px)
+- [x] H4 S3 Mật khẩu 8–100 ký tự ở đăng ký và đổi mật khẩu (`PASSWORD_MIN/MAX` trong `schemas/user.py`) +
+      `maxLength` 100 ở giao diện; test mới trong `test_password_reset.py`
+- [x] H5 (04/12) pytest 666 + 1 bỏ qua, unit 68, tsc, eslint 0 lỗi, build, bản đóng gói: errpage + 18 bộ cũ 0 lỗi
+- [ ] H6 Commit (ZanHwang), push, deploy — hỏi owner ngay trước
+
 ## G. Rà soát tối ưu từng chức năng trước khi đo (owner yêu cầu 02/12 tối: duyệt plan từng phần, xong cả 9 phần rồi code một lần)
 ### Phần 1 — Xử lý tài liệu (owner duyệt cả 6)
 - [x] 1.1 + 1.6 Chia đoạn theo câu/đoạn văn + đầu đoạn ghi tên tài liệu và trang; cờ, mặc định cách cũ; đo M10 rồi chọn (đổi → xử lý lại tài liệu cũ, hỏi trước)

@@ -85,7 +85,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
             <div>
               <label className="lbl" htmlFor="auth-password">Mật khẩu</label>
               <span className="pw">
-                <Input id="auth-password" type={visible ? "text" : "password"} autoComplete={registering ? "new-password" : "current-password"} required minLength={registering ? 8 : undefined} maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} disabled={busy} className="input" placeholder={registering ? "Ít nhất 8 ký tự" : undefined} />
+                <Input id="auth-password" type={visible ? "text" : "password"} autoComplete={registering ? "new-password" : "current-password"} required minLength={registering ? 8 : undefined} maxLength={100} value={password} onChange={(event) => setPassword(event.target.value)} disabled={busy} className="input" placeholder={registering ? "Ít nhất 8 ký tự" : undefined} />
                 <button type="button" aria-label={visible ? "Ẩn mật khẩu" : "Hiện mật khẩu"} aria-pressed={visible} onClick={() => setVisible((current) => !current)}>
                   {visible ? <EyeOff className="size-5" /> : <Eye className="size-5" />}
                 </button>
@@ -94,7 +94,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
             {registering && (
               <label className="lbl">
                 Nhập lại mật khẩu
-                <Input type={visible ? "text" : "password"} autoComplete="off" required maxLength={128} value={confirm} onChange={(event) => setConfirm(event.target.value)} disabled={busy} className="input" />
+                <Input type={visible ? "text" : "password"} autoComplete="off" required maxLength={100} value={confirm} onChange={(event) => setConfirm(event.target.value)} disabled={busy} className="input" />
               </label>
             )}
             {error ? (

@@ -34,9 +34,46 @@ def test_positions_spread_out():
 
 
 def test_order_kept_when_an_option_points_at_others():
-    for options in (["1", "2", "Cả A và B", "3"], ["1", "2", "3", "Tất cả các đáp án trên"], ["x", "y", "z", "Cả hai đều sai"]):
+    for options in (
+        ["1", "2", "Cả A và B", "3"], ["1", "2", "3", "Tất cả các đáp án trên"], ["x", "y", "z", "Cả hai đều sai"],
+        ["Không có nghiệm", "Một nghiệm", "Hai nghiệm", "Có thể là tất cả các trường hợp trên"],
+        ["1", "2", "3", "Đáp án A sai"], ["1", "2", "A, C", "4"], ["1", "2", "3", "Không có đáp án nào đúng"],
+        ["1", "2", "3", "Các phương án nêu trên"],
+    ):
         question = dict(QUESTION, options=options, correct_answer=2)
-        assert shuffle_options(question, random.Random(1)) is question
+        assert shuffle_options(question, random.Random(1)) is question, options
+
+
+# Options the generator wrote (measured 02/12/2026) that were kept in order by
+# mistake: their a, b, c, A, D are variables, not option letters.
+FORMULA_OPTIONS = (
+    ["-b/2a", "b/2a", "c/a", "-c/a"],
+    ["a(x - r)²", "a(x + r)²", "a(x - b/2a)²", "a(x + b/2a)²"],
+    ["(0, a)", "(0, b)", "(0, c)", "(0, -c)"],
+    ["Góc giữa hai cạnh a và b", "Góc đối diện cạnh c", "Góc vuông", "Góc giữa cạnh a và cạnh c"],
+    ["a và b", "a và c", "b và c", "a và n"],
+    ["A + C = B", "A + B = C", "A - B = C", "A + B = A"],
+    ["F = ma", "F = mv", "F = m/a", "F = p/t"],
+    ["D = b^2 - 4ac", "D = 4ab - c^2", "D = a^2 + b^2 + c^2", "D = b^2 + 4ac"],
+    ["Khi Δ > 0", "Khi Δ = 0", "Khi Δ < 0", "Khi a = 0"],
+    ["Tổng của hai góc bằng góc còn lại", "Ba cạnh phải bằng nhau", "Một cạnh lớn hơn hai cạnh còn lại",
+     "Tất cả các cạnh phải bằng nhau"],
+)
+
+
+def test_variables_in_formulas_do_not_stop_the_shuffle():
+    for options in FORMULA_OPTIONS:
+        question = dict(QUESTION, options=options, correct_answer=0, explanation="Chọn a = 2 thì đáp án A đúng.")
+        moved = {tuple(shuffle_options(question, random.Random(seed))["options"]) for seed in range(10)}
+        assert len(moved) > 1, options
+
+
+def test_a_lowercase_variable_in_the_explanation_is_not_relabelled():
+    question = dict(QUESTION, options=FORMULA_OPTIONS[6], correct_answer=0, explanation="Chọn a = 2 thì đáp án A đúng.")
+    for seed in range(10):
+        shuffled = shuffle_options(question, random.Random(seed))
+        letter = "ABCD"[shuffled["correct_answer"]]
+        assert shuffled["explanation"] == f"Chọn a = 2 thì đáp án {letter} đúng."
 
 
 def test_scanned_pages_are_read_with_the_ocr_model(monkeypatch):

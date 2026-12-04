@@ -170,3 +170,18 @@ def test_brevo_request_shape(monkeypatch):
     import json
     body = json.loads(request.content)
     assert body["sender"]["email"] == "tuhoc@example.com" and body["to"] == [{"email": "hoc@example.com"}]
+
+
+def test_a_new_password_needs_8_to_100_characters_everywhere(client):
+    """Signing up and changing the password follow the reset rule (S3,
+    04/12/2026): the pages ask for 8+, the server took 6."""
+    from tests.test_foundation import bearer
+    assert register(client, password="bay-ky7").status_code == 422
+    assert register(client, password="x" * 101).status_code == 422
+    assert register(client).status_code in (200, 201)
+    token = login(client).json()["access_token"]
+    change = lambda new: client.post("/api/auth/change-password", headers=bearer(token),
+                                     json={"old_password": PASSWORD, "new_password": new})
+    assert change("bay-ky7").status_code == 422
+    assert change("x" * 101).status_code == 422
+    assert change("tam-ky-tu").status_code == 200
