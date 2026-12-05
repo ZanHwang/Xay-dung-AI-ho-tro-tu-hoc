@@ -57,8 +57,12 @@ Neon / lập chỉ mục lại Qdrant / deploy → hỏi owner ngay trước khi
       FSRS MAE 0,106 / log-loss 0,613 so bậc thang cũ 0,126 / 0,704; AUC ~0,547 như nhau. Kết quả HLR cũ giữ trong repo.
 - [ ] Owner duyệt `ban-dung.json` + `ban-chep.txt` Claude soạn cho bo-1 (1.11 sai), bo-2 (6, 7 đúng), bo-5 (1 đúng)
       ở `D:\WORKSPACE\do an\mau-cham-bai\`.
-- [ ] Nhóm gửi 3–5 PDF có lớp chữ → `backend/research/rag_eval/data/docs/` → Claude chạy make_questions (~0,02 USD, hỏi trước)
-      → duyệt questions.csv → run_eval `--rerank-dim 1536` (~0,15 USD) → quyết bật RAG_RERANK / đổi cách chia đoạn.
+- [ ] M10 (04/12, không chờ nhóm): 7 PDF Wikipedia (`mau-ocr`) → `rag_eval/data/docs/`; make_questions (tối đa 3
+      đoạn/trang, owner chọn) 103 câu, 0,0105 USD [x]; Claude lọc trước giữ 72 [x]; owner duyệt giữ 70, viết lại 7,
+      owner nhờ Claude viết thêm 17 (ghi nguồn ở ghi_chu) [x]; run_eval `--rerank-dim 1536` 0,1935 USD [x]
+      (`research/rag_eval/results/ket-qua.md`). Cấu hình app (ký tự 500/100, lai bỏ từ phổ biến, 768): hit@1 0,743,
+      hit@8 0,943, MRR 0,802; vector riêng 0,643 / 0,886 / 0,722. Không cách chia đoạn nào tốt hơn rõ → giữ, không lập
+      chỉ mục lại. Rerank (đo ở 1536): hit@1 0,714 → 0,871 (McNemar p = 0,007), hit@8 không đổi → [ ] owner quyết RAG_RERANK.
 - [ ] Tài khoản thử + subject-id → M14 Gia sư AI (sau M10).
 - [ ] Owner/nhóm test thật T1–T10 trên web (đã deploy e8afd92 / frontend 5f35125d), báo lỗi. Gồm cả việc còn từ 29/11:
       thử bằng tài khoản thật tải file, Hỏi AI, Đọc.
@@ -74,12 +78,15 @@ Neon / lập chỉ mục lại Qdrant / deploy → hỏi owner ngay trước khi
 - [x] H4 S3 Mật khẩu 8–100 ký tự ở đăng ký và đổi mật khẩu (`PASSWORD_MIN/MAX` trong `schemas/user.py`) +
       `maxLength` 100 ở giao diện; test mới trong `test_password_reset.py`
 - [x] H5 (04/12) pytest 666 + 1 bỏ qua, unit 68, tsc, eslint 0 lỗi, build, bản đóng gói: errpage + 18 bộ cũ 0 lỗi
-- [ ] H6 Commit (ZanHwang), push, deploy — hỏi owner ngay trước
+- [x] H6 (04/12 21:16) commit `44d4a6b`, push; Render 21:15 (`/openapi.json` mật khẩu min 8, `/health/deep` ok);
+      frontend `08314120` (/, /login, /workspace 200; ô mật khẩu maxLength 100)
 
 ## G. Rà soát tối ưu từng chức năng trước khi đo (owner yêu cầu 02/12 tối: duyệt plan từng phần, xong cả 9 phần rồi code một lần)
 ### Phần 1 — Xử lý tài liệu (owner duyệt cả 6)
 - [x] 1.1 + 1.6 Chia đoạn theo câu/đoạn văn + đầu đoạn ghi tên tài liệu và trang; cờ, mặc định cách cũ; đo M10 rồi chọn (đổi → xử lý lại tài liệu cũ, hỏi trước)
-- [x] 1.2 Cờ model + độ nét cho mô tả hình (`CAPTION_MODEL`, `CAPTION_DETAIL`, `doc_cost --caption-model/--caption-detail`); đo thật bằng doc_cost (~0,05 USD, hỏi trước) — CHƯA ĐO
+- [x] 1.2 Cờ model + độ nét cho mô tả hình (`CAPTION_MODEL`, `CAPTION_DETAIL`, `doc_cost --caption-model/--caption-detail`); đo thật bằng doc_cost — ĐÃ ĐO 05/12 (M18a, 0,0885 USD): 7 PDF Wikipedia, 47 hình, mặc định (gpt-4o-mini, độ nét
+      mặc định) 0,0644 USD = 0,00137 USD/hình, 166,8 giây gọi AI cộng dồn; `--caption-detail low` 0,0241 USD (−63%),
+      153,6 giây. Chưa đo chất lượng mô tả (bản đo không lưu chữ mô tả) → giữ mặc định (`ket-qua-do\20261205-0122-tai-lieu`, `-0123-`)
 - [x] 1.3 Bộ nhớ đệm OCR + mô tả hình dùng chung mọi người (khóa = băm nội dung trang/hình, lưu R2)
 - [x] 1.4 Bỏ dòng lặp trên quá nửa số trang (đầu/cuối trang; chỉ trang đủ dài; số chỉ gộp khi là số trang — "Câu 5:" giữ). Kèm: sửa lỗi chập chờn "Invalid storage key" (LocalStorage dùng abspath thay resolve)
 - [x] 1.5 OCR trang scan và mô tả hình chạy song song (chung giới hạn đồng thời)

@@ -34,21 +34,52 @@ Trả JSON: {{"cau_hoi": "...", "dap_an": "câu trả lời ngắn"}}
 """
 
 
-def passage_of(text: str, rng: random.Random) -> str:
-    """About PASSAGE_CHARS characters starting at a random sentence."""
+def passages_of(text: str, rng: random.Random, count: int = 1) -> list[str]:
+    """Up to `count` passages of about PASSAGE_CHARS characters, each starting
+    at a random sentence and none overlapping another (a page gives as many
+    as fit: a short page gives one)."""
     text = re.sub(r"\s+", " ", text).strip()
     starts = [0] + [m.end() for m in re.finditer(r"[.!?…]\s", text)]
     starts = [s for s in starts if s < max(1, len(text) - PASSAGE_CHARS // 2)] or [0]
-    start = rng.choice(starts)
-    end = start + PASSAGE_CHARS
-    stop = re.search(r"[.!?…](\s|$)", text[end:])
-    return text[start:end + (stop.end() if stop else 0)].strip()
+    rng.shuffle(starts)
+    taken: list[tuple[int, int]] = []
+    for start in starts:
+        if len(taken) == count:
+            break
+        end = start + PASSAGE_CHARS
+        stop = re.search(r"[.!?…](\s|$)", text[end:])
+        end += stop.end() if stop else 0
+        if all(end <= first or start >= last for first, last in taken):
+            taken.append((start, end))
+    return [text[start:end].strip() for start, end in sorted(taken)]
+
+
+def share(wanted: int, available: dict[str, int]) -> dict[str, int]:
+    """How many passages to take from each document: as even as possible,
+    what a short document cannot give going to the longer ones."""
+    quota = {name: 0 for name in available}
+    while sum(quota.values()) < wanted:
+        open_docs = [name for name in available if quota[name] < available[name]]
+        if not open_docs:
+            break
+        for name in open_docs:
+            if sum(quota.values()) == wanted:
+                break
+            quota[name] += 1
+    return quota
+
+
+def passage_of(text: str, rng: random.Random) -> str:
+    """One passage of about PASSAGE_CHARS characters at a random sentence."""
+    return passages_of(text, rng)[0]
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--n", type=int, default=120, help="số câu muốn có (sinh dư 30% để bỏ bớt)")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--per-page", type=int, default=3,
+                        help="tối đa bao nhiêu đoạn (không chồng nhau) lấy từ một trang - để vài PDF cũng đủ câu")
     args = parser.parse_args()
     docs = sorted((DATA / "docs").glob("*.pdf"))
     if not docs:
@@ -56,15 +87,20 @@ def main() -> None:
     rng = random.Random(args.seed)
     pages = {doc.name: [p for p in pdf_pages(doc) if len(p[1]) >= MIN_PAGE_CHARS] for doc in docs}
     wanted = int(args.n * 1.3)
-    per_doc = -(-wanted // len(docs))
-    rows = []
+    # Every page's passages (up to per_page from each, so a few PDFs are enough).
+    found = {}
     for doc in docs:
-        candidates = pages[doc.name]
-        if not candidates:
+        if not pages[doc.name]:
             print(f"! {doc.name}: không có trang nào có chữ (PDF dạng ảnh?) - bỏ qua")
             continue
-        for number, text in rng.sample(candidates, min(per_doc, len(candidates))):
-            passage = passage_of(text, rng)
+        found[doc.name] = [(number, passage) for number, text in pages[doc.name]
+                           for passage in passages_of(text, rng, args.per_page)]
+    quota = share(wanted, {name: len(items) for name, items in found.items()})
+    rows = []
+    for doc in docs:
+        if doc.name not in found:
+            continue
+        for number, passage in sorted(rng.sample(found[doc.name], quota[doc.name])):
             answer = chat_json(PROMPT.format(passage=passage))
             if answer.get("bo_qua") or not answer.get("cau_hoi"):
                 continue
