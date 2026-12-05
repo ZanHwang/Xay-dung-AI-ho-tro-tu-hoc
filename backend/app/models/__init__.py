@@ -7,7 +7,6 @@ from app.models.quiz import Quiz, QuizQuestion, QuizDifficulty
 from app.models.quiz_result import QuizResult, QuizAnswer
 from app.models.reading import ReadingAnnotation, ReadingChatMessage
 from app.models.review import Review
-from app.models.essay import Essay
 from app.models.topic_lesson import TopicLesson
 from app.models.chat_attachment import ChatAttachment
 from app.models.study import DocumentStudy
@@ -31,7 +30,6 @@ __all__ = [
     "ReadingAnnotation",
     "ReadingChatMessage",
     "Review",
-    "Essay",
     "TopicLesson",
     "ChatAttachment",
     "DocumentStudy",

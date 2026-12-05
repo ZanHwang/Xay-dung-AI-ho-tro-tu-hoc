@@ -1,19 +1,17 @@
 """Branch A of the grading evaluation: typed answers (no reading step).
 
 For every answer of the set (D:\\WORKSPACE\\do an\\mau-cham-bai\\eval\\typed\\*.json):
-- "ai-key" mode (the main one): only the question and the answer are given,
+- "ai-key" mode (the only one since the typed essay page was removed,
+  05/12/2026): only the question and the answer are given,
   as a self-learner does (no barem); the pipeline works out the questions and
   makes its own key (analyze_submission on text pages), --repeats times →
   is the planted error named, is a right answer marked down, does the verdict
   stay the same between runs; per-question marks of multiple choice.
-- "given" mode (for comparison): graded against the set's own barem, like the
-  typed essay page (EssayService._grade_one), --repeats-given times → the
-  grading step alone.
 Every OpenAI call is counted (model, tokens, seconds) and priced.
 
 Calls the real OpenAI API with the key in backend/.env - ask the owner first.
 Writes nothing to the database. Results go OUTSIDE the repo:
-    python -m grading_eval.run_typed <set dir> <results dir> [--repeats 3] [--repeats-given 1] [--modes ai-key,given] [--only 01,05]
+    python -m grading_eval.run_typed <set dir> <results dir> [--repeats 3] [--only 01,05]
 """
 import argparse
 import asyncio
@@ -27,7 +25,6 @@ from pathlib import Path
 from app.ai import vision
 from app.config import settings
 from app.schemas.exam import ObservedChoice, PageReading
-from app.services.essay_service import EssayService
 from app.ai.stage import AI_STAGE
 from app.services.exam_grading import EXAM_OCR_VERSION, analyze_submission
 from grading_eval import metrics
@@ -95,14 +92,6 @@ def cost(calls: list[dict]) -> float:
     return round(total, 4)
 
 
-async def grade_given(item: dict, answer: dict) -> dict:
-    rubric = [{"criterion": c["tieu_chi"], "max": float(c["diem"])} for c in item["barem"]]
-    scores, total, overall, _, correction = await EssayService(None)._grade_one(item["de"], rubric, answer["bai_lam"])
-    feedback = "\n".join([overall, *(f"{s['criterion']}: {s['feedback']}" for s in scores)])
-    return {"total": total, "criteria": [s["score"] for s in scores],
-            "marks": [s["score"] / s["max"] for s in scores], "feedback": feedback, "correction": correction}
-
-
 def answer_page(answer: dict) -> PageReading:
     """The typed answer as the reading step would give it: multiple-choice
     marks go in choices, like marks read from an answer sheet."""
@@ -144,7 +133,7 @@ async def run(items: list[dict], modes: list[str], repeats: dict[str, int]) -> l
             TAG.set(f"{item['id']}/{answer['id']}/{mode}/{attempt}")
             started = time.perf_counter()
             try:
-                got = await (grade_given if mode == "given" else grade_ai_key)(item, answer)
+                got = await grade_ai_key(item, answer)
                 error = None
             except Exception as exc:  # noqa: BLE001 - a failed grading is a result too
                 got, error = {"total": None}, f"{type(exc).__name__}: {str(getattr(exc, 'detail', exc))[:200]}"
@@ -171,8 +160,6 @@ def main() -> None:
     parser.add_argument("set_dir")
     parser.add_argument("results_dir")
     parser.add_argument("--repeats", type=int, default=3, help="ai-key gradings of each answer")
-    parser.add_argument("--repeats-given", type=int, default=1, help="given-barem gradings of each answer")
-    parser.add_argument("--modes", default="ai-key,given")
     parser.add_argument("--only", default="")
     parser.add_argument("--label", default="moc")
     args = parser.parse_args()
@@ -185,13 +172,13 @@ def main() -> None:
     real_http = vision._http
     vision._http = lambda: Recording(real_http())
     started = time.perf_counter()
-    repeats = {"ai-key": args.repeats, "given": args.repeats_given}
-    rows = asyncio.run(run(items, args.modes.split(","), repeats))
+    repeats = {"ai-key": args.repeats}
+    rows = asyncio.run(run(items, ["ai-key"], repeats))
     out = Path(args.results_dir) / f"{datetime.now():%Y%m%d-%H%M}-{args.label}"
     out.mkdir(parents=True, exist_ok=True)
     result = {
         "when": datetime.now().isoformat(timespec="seconds"), "label": args.label,
-        "model": settings.exam_vision_model, "repeats": repeats, "modes": args.modes,
+        "model": settings.exam_vision_model, "repeats": repeats, "modes": "ai-key",
         "seconds": round(time.perf_counter() - started, 1), "cost_usd": cost(CALLS),
         "rows": sorted(rows, key=lambda r: (r["set"], r["answer"], r["mode"], r["attempt"])), "calls": CALLS,
     }

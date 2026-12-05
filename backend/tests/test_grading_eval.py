@@ -123,32 +123,6 @@ def test_the_owner_set_is_well_formed():
                 assert answer["dau_hieu"], (path.name, answer["id"])
 
 
-def test_the_runner_grades_with_a_given_barem_without_real_ai(monkeypatch):
-    import asyncio
-
-    from app.services import exam_grading
-    from grading_eval import run_typed
-
-    item = {
-        "id": "x", "loai": "ly-thuyet", "de": "Nêu hai ý.",
-        "barem": [{"tieu_chi": "Ý một", "diem": 5}, {"tieu_chi": "Ý hai", "diem": 5}],
-        "bai": [{"id": "dung", "bai_lam": "Ý một đúng. Ý hai đúng.", "diem_mong_doi": [5, 5]}],
-    }
-
-    async def fake(prompt, image=None):
-        return json.dumps({"readable": True, "feedback": "Tốt.", "correction": "", "scores": [
-            {"index": 1, "points": 5, "quote": "Ý một đúng.", "feedback": "Đủ."},
-            {"index": 2, "points": 4, "quote": "Ý hai đúng.", "feedback": "Gần đủ."},
-        ]})
-
-    monkeypatch.setattr(exam_grading, "exam_json", fake)
-    rows = asyncio.run(run_typed.run([item], ["given"], {"given": 2}))
-    assert [r["total"] for r in rows] == [9, 9]
-    assert rows[0]["criteria"] == [5, 4] and rows[0]["expected_total"] == 10
-    assert rows[0]["marks"] == [1, 0.8] and "Ý hai: Gần đủ." in rows[0]["feedback"]
-    assert run_typed.cost([{"model": "gpt-4o", "in": 1_000_000, "out": 100_000}]) == 3.5
-
-
 def test_a_choice_answer_carries_its_marks_like_an_answer_sheet():
     from grading_eval import run_typed
 

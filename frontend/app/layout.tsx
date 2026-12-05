@@ -5,7 +5,7 @@ import { ThemeProvider } from "@/components/theme-provider";
 export const metadata: Metadata = {
   title: "TuHoc — Học từ tài liệu của bạn",
   description:
-    "Tạo môn học, đẩy tài liệu, hỏi đáp trực tiếp trên tài liệu, làm quiz và chấm tự luận theo barem.",
+    "Tạo môn học, đẩy tài liệu, hỏi đáp trực tiếp trên tài liệu, làm quiz và chấm bài qua ảnh chụp.",
   icons: {
     icon: "/favicon.svg",
     shortcut: "/favicon.svg",
