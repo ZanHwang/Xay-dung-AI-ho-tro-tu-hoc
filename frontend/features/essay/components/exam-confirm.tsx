@@ -1,10 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCheck, Wand2 } from "lucide-react";
+import { CheckCheck, ScanText, Wand2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { examApi, type PageReading, type Submission } from "../services/exam-api";
-import { OriginalFile, fileRoles } from "./exam-files";
+import { ReadingCheck, groupByImage, readingKey } from "./reading-check";
 
 /** Most characters the server takes for one page reading. */
 export const PAGE_TEXT_LIMIT = 18000;
@@ -24,7 +24,7 @@ export function pagesToConfirm(pages: PageReading[], mode: ConfirmMode): PageRea
   return pages.filter((page) => !page.confirmed && !page.readable);
 }
 
-const pageKey = (page: PageReading) => `${page.role}|${page.file}|${page.page}`;
+const pageKey = readingKey;
 
 const titles: Record<ConfirmMode, [string, string]> = {
   review: ["Xem bản đọc trước khi chấm", "So bản AI đọc với ảnh gốc. Sửa chỗ sai (tự sửa hoặc nhờ AI sửa), rồi bấm “Xác nhận và chấm”."],
@@ -71,6 +71,13 @@ function AskAiToFix({ submission, text, disabled, onFixed }: {
   );
 }
 
+/**
+ * A short card in the grading page, and the full-screen check (reading-check.tsx)
+ * it opens: one photo at a time, each photo once - a "Làm trên đề" photo has a
+ * tab for its printed questions and one for the handwriting. Opens by itself
+ * when the AI has just read the pages (review) or the learner asked to edit;
+ * closing keeps what was typed.
+ */
 export function ConfirmReadings({
   submission, mode, disabled = false, onUpdated, onCancel,
 }: {
@@ -84,10 +91,13 @@ export function ConfirmReadings({
   const [texts, setTexts] = useState<Record<string, string>>(
     () => Object.fromEntries(pages.map((page) => [pageKey(page), page.text])),
   );
+  const [open, setOpen] = useState(mode !== "unsure");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   if (!pages.length) return null;
+  const groups = groupByImage(pages, submission.files);
   const empty = pages.some((page) => !(texts[pageKey(page)] ?? "").trim());
+  const unclear = groups.filter((group) => group.readings.some((page) => !page.readable)).length;
   const [title, note] = titles[mode];
 
   async function confirm() {
@@ -110,49 +120,37 @@ export function ConfirmReadings({
         <h4 className="font-semibold">{title}</h4>
         <p className="meta">{note}</p>
       </div>
-      {pages.map((page) => {
-        const key = pageKey(page);
-        // A page read from a "combined" photo keeps the reading's role (exam / answer).
-        const file = submission.files.find((item) => item.role === page.role && item.name === page.file)
-          ?? submission.files.find((item) => item.role === "combined" && item.name === page.file);
-        const text = texts[key] ?? "";
-        const setText = (value: string) => setTexts((previous) => ({ ...previous, [key]: value }));
-        return (
-          <div key={key} className="space-y-2 rounded-lg bg-muted p-3">
-            <p className="meta break-all">
-              {fileRoles[page.role]} · {page.file} · Trang {page.page}
-              {page.readable ? null : <span className="pill pill-amber ml-2">Chưa đọc rõ</span>}
-            </p>
-            {page.reading_note ? <p className="meta">AI ghi chú: {page.reading_note}</p> : null}
-            <div className="grid gap-3 md:grid-cols-2">
-              <div className="min-w-0">
-                {file ? <OriginalFile submissionId={submission.id} file={file} /> : <p className="meta">Không tìm thấy tệp gốc.</p>}
-              </div>
-              <div className="min-w-0 space-y-2">
-                <label className="block space-y-1">
-                  <span className="text-sm font-medium">Bản AI đọc (sửa cho đúng với ảnh)</span>
-                  <textarea
-                    className="input min-h-40 w-full font-mono text-sm"
-                    value={text}
-                    maxLength={PAGE_TEXT_LIMIT}
-                    disabled={busy || disabled}
-                    onChange={(event) => setText(event.currentTarget.value)}
-                  />
-                </label>
-                {!text.trim() ? <p className="meta">Hãy chép lại nội dung trang này.</p> : null}
-                <AskAiToFix submission={submission} text={text} disabled={busy || disabled} onFixed={setText} />
-              </div>
-            </div>
-          </div>
-        );
-      })}
-      {error ? <p role="alert" className="error-box">{error}</p> : null}
+      <p className="flex flex-wrap items-center gap-2">
+        <span>{groups.length} ảnh cần xem</span>
+        {unclear ? <span className="pill pill-amber">{unclear} ảnh AI chưa đọc rõ</span> : null}
+      </p>
+      {error && !open ? <p role="alert" className="error-box">{error}</p> : null}
       <div className="flex flex-wrap gap-2">
-        <Button type="button" disabled={busy || disabled || empty} onClick={() => void confirm()}>
+        <Button type="button" disabled={disabled} onClick={() => setOpen(true)}>
+          <ScanText aria-hidden /> Mở để kiểm tra
+        </Button>
+        <Button type="button" variant="outline" disabled={busy || disabled || empty} onClick={() => void confirm()}>
           <CheckCheck aria-hidden /> {busy ? "Đang gửi…" : "Xác nhận và chấm"}
         </Button>
         {onCancel ? <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>Hủy</Button> : null}
       </div>
+      {open ? (
+        <ReadingCheck
+          submission={submission}
+          groups={groups}
+          title={title}
+          note={note}
+          texts={texts}
+          onText={(key, value) => setTexts((previous) => ({ ...previous, [key]: value }))}
+          textLimit={PAGE_TEXT_LIMIT}
+          fixer={(text, onFixed) => <AskAiToFix submission={submission} text={text} disabled={busy || disabled} onFixed={onFixed} />}
+          busy={busy || disabled}
+          error={error}
+          canConfirm={!empty}
+          onConfirm={() => void confirm()}
+          onClose={() => setOpen(false)}
+        />
+      ) : null}
     </section>
   );
 }

@@ -6,36 +6,46 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 
-// Render the real confirmation panel; stub only the button, icons, API and
-// the original-file viewer (which fetches the photo).
+// Render the real confirmation card and full-screen check (exam-confirm.tsx,
+// reading-check.tsx); stub only the button, icons, panels, hooks, API and the
+// PDF viewer.
 const require = createRequire(import.meta.url);
-const source = readFileSync(new URL("./exam-confirm.tsx", import.meta.url), "utf8");
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
-const loaded = { exports: {} };
-function localRequire(name) {
-  if (name === "lucide-react") return { CheckCheck: () => null, Wand2: () => null };
-  if (name.includes("components/ui/button")) return { Button: ({ children, disabled }) => React.createElement("button", { disabled }, children) };
-  if (name === "../services/exam-api") return { examApi: {} };
-  if (name === "./exam-files") {
-    return {
-      OriginalFile: ({ file }) => React.createElement("img", { alt: file.name }),
-      fileRoles: { exam: "Đề thi", answer: "Bài làm", official: "Đáp án chính thức" },
-    };
-  }
-  return require(name);
+const div = ({ children }) => React.createElement("div", null, children);
+const stubs = {
+  "lucide-react": new Proxy({}, { get: () => () => null }),
+  "@/components/ui/button": { Button: ({ children, disabled }) => React.createElement("button", { disabled }, children) },
+  "@/components/ui/resizable": { ResizablePanelGroup: div, ResizablePanel: div, ResizableHandle: () => null },
+  "@/hooks/use-mobile": { useIsMobile: () => false },
+  "@/hooks/use-modal-layer": { useModalLayer: () => () => {} },
+  "@/features/reading/components/pdf-viewer": { PdfViewer: () => React.createElement("canvas") },
+  "../services/exam-api": { examApi: {} },
+};
+
+function load(file) {
+  const source = readFileSync(new URL(file, import.meta.url), "utf8");
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const loaded = { exports: {} };
+  const localRequire = (name) => stubs[name] ?? (name === "./reading-check" ? check : require(name));
+  new Function("require", "module", "exports", compiled)(localRequire, loaded, loaded.exports);
+  return loaded.exports;
 }
-new Function("require", "module", "exports", compiled)(localRequire, loaded, loaded.exports);
-const { ConfirmReadings, pagesToConfirm } = loaded.exports;
+const check = load("./reading-check.tsx");
+const { ConfirmReadings, pagesToConfirm } = load("./exam-confirm.tsx");
+const { groupByImage } = check;
 
 const page = (extra) => ({ role: "answer", file: "bai.jpg", page: 1, text: "Câu 3: s = 37,5 m", readable: true, choices: [], ...extra });
+const files = [
+  { id: "f1", role: "answer", name: "bai.jpg", media_type: "image/jpeg" },
+  { id: "f2", role: "combined", name: "de-va-bai.jpg", media_type: "image/jpeg" },
+  { id: "f3", role: "exam", name: "de.pdf", media_type: "application/pdf" },
+];
 
 function submission(pages) {
   return {
     id: "s1", revision: 2, state: "awaiting_review", kind: null, ai_total: null, max_total: null, created_at: "",
-    title: "", files: [{ id: "f1", role: "answer", name: "bai.jpg", media_type: "image/jpeg" }],
-    analysis: { reason: "", questions: [], answers: [], grades: [], pages },
+    title: "", files, analysis: { reason: "", questions: [], answers: [], grades: [], pages },
   };
 }
 const render = (props) => renderToStaticMarkup(React.createElement(ConfirmReadings, { onUpdated() {}, ...props }));
@@ -49,25 +59,66 @@ test("review and edit show every page; unsure only unread pages not yet confirme
   assert.equal(pagesToConfirm([clear, done], "edit").length, 2);
 });
 
-test("before grading, each page shows the photo, the editable reading and 'Nhờ AI sửa'", () => {
-  const html = render({ submission: submission([page({ reading_note: "Mép phải bị mờ." })]), mode: "review" });
-  assert.match(html, /Xem bản đọc trước khi chấm/);
-  assert.match(html, /alt="bai.jpg"/);
-  assert.match(html, /<textarea[^>]*>Câu 3: s = 37,5 m<\/textarea>/);
+test("a 'Làm trên đề' photo read twice is one image with the handwriting first", () => {
+  const groups = groupByImage([
+    page({ role: "exam", file: "de-va-bai.jpg", text: "Câu 1. Tính gia tốc" }),
+    page({ role: "answer", file: "de-va-bai.jpg", text: "a = 2 m/s²" }),
+    page({ role: "exam", file: "de.pdf", page: 1 }),
+    page({ role: "exam", file: "de.pdf", page: 2 }),
+    page({ role: "answer", file: "bai.jpg" }),
+  ], files);
+  assert.deepEqual(groups.map((g) => [g.name, g.page, g.readings.map((r) => r.role)]), [
+    ["de-va-bai.jpg", 1, ["answer", "exam"]],
+    ["de.pdf", 1, ["exam"]],
+    ["de.pdf", 2, ["exam"]],
+    ["bai.jpg", 1, ["answer"]],
+  ]);
+  assert.equal(groups[0].file.id, "f2");
+});
+
+test("same file name as exam and as answer upload stays two images", () => {
+  const sameName = [
+    { id: "e", role: "exam", name: "anh.jpg", media_type: "image/jpeg" },
+    { id: "a", role: "answer", name: "anh.jpg", media_type: "image/jpeg" },
+  ];
+  const groups = groupByImage([page({ role: "exam", file: "anh.jpg" }), page({ role: "answer", file: "anh.jpg" })], sameName);
+  assert.equal(groups.length, 2);
+});
+
+test("before grading the check opens full screen: one photo, tabs Bài làm / Đề, the reading and 'Nhờ AI sửa'", () => {
+  const html = render({
+    submission: submission([
+      page({ role: "exam", file: "de-va-bai.jpg", text: "Câu 1. Tính gia tốc" }),
+      page({ role: "answer", file: "de-va-bai.jpg", text: "a = 2 m/s²", reading_note: "Mép phải bị mờ." }),
+      page({ file: "bai.jpg" }),
+    ]),
+    mode: "review",
+  });
+  assert.match(html, /2 ảnh cần xem/);
+  assert.match(html, /role="dialog"/);
+  assert.match(html, /Ảnh 1\/2 · đã xem 1\/2/);
+  assert.match(html, /role="tab" aria-selected="true"[^>]*>Bài làm/);
+  assert.match(html, /role="tab" aria-selected="false"[^>]*>Đề/);
+  assert.match(html, /<textarea[^>]*>a = 2 m\/s²<\/textarea>/);
   assert.match(html, /AI ghi chú: Mép phải bị mờ\./);
-  assert.match(html, /Nhờ AI sửa/);
   assert.match(html, /placeholder="Ví dụ: câu 3 tôi viết 37,5 chứ không phải 375"/);
-  // nothing asked yet: the AI button waits for a request
-  assert.match(html, /<button disabled=""> AI sửa<\/button>/);
-  assert.match(html, /<button> Xác nhận và chấm<\/button>/);
+  assert.match(html, /aria-label="Ảnh 2, chưa xem"/);
+  // the photo is fetched in the browser; on the server it says so
+  assert.match(html, /Đang tải ảnh gốc…/);
 });
 
 test("an unread page with no text cannot be confirmed until it is written in", () => {
   const html = render({ submission: submission([page({ readable: false, text: "" })]), mode: "review" });
   assert.match(html, /Chưa đọc rõ/);
+  assert.match(html, /1 ảnh AI chưa đọc rõ/);
+  assert.match(html, /aria-label="Ảnh 1, cần xem"/);
+  assert.doesNotMatch(html, /<button> Xác nhận và chấm<\/button>/);
   assert.match(html, /<button disabled=""> Xác nhận và chấm<\/button>/);
 });
 
-test("the unsure panel shows nothing when every page was read", () => {
+test("the unsure card waits for a click before opening, and shows nothing when every page was read", () => {
+  const html = render({ submission: submission([page({ readable: false, text: "" })]), mode: "unsure" });
+  assert.match(html, /Mở để kiểm tra/);
+  assert.doesNotMatch(html, /role="dialog"/);
   assert.equal(render({ submission: submission([page()]), mode: "unsure" }), "");
 });

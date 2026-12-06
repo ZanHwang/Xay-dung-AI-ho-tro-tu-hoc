@@ -83,6 +83,17 @@ Neon / lập chỉ mục lại Qdrant / deploy → hỏi owner ngay trước khi
       thử bằng tài khoản thật tải file, Hỏi AI, Đọc.
 - [ ] G1 viết tay (owner quyết số bài), rồi M1–M8, M15, M13, M9, M16, M17; Claude gom bảng/biểu đồ cho từng mục 4.x.
 
+## R. Màn kiểm tra bản đọc kiểu màn Đọc (owner duyệt 06/12/2026; chỉ frontend, máy chủ vẫn đọc 2 lượt)
+Owner: phải kiểm quá nhiều — ảnh "Làm trên đề" hiện 2 lần. Chọn: toàn màn hình từng ảnh; mỗi ảnh 1 lần, tab Đề / Bài làm.
+- [x] R1 `groupByImage` trong `features/essay/components/reading-check.tsx` + test (Làm trên đề 2 lượt → 1 ảnh, bài làm trước)
+- [x] R2 Màn toàn màn hình `ReadingCheck` (ảnh phóng to/kéo, trang PDF bằng PdfViewer, tab Bài làm / Đề, ảnh trước/sau,
+      dải số ảnh đã xem / cần xem, điện thoại: ảnh trên chữ dưới, nút "Chấm")
+- [x] R3 `ConfirmReadings` thành thẻ "N ảnh cần xem" + "Mở để kiểm tra"; tự mở khi review/edit, unsure chờ bấm; đóng giữ chỗ sửa
+- [x] R4 (06/12) unit 70 (render test viết lại 6), tsc, eslint 0 lỗi, build; bản đóng gói: confirm 37/37 (viết lại),
+      onpaper 16/16 (thêm phần 2 ảnh Làm trên đề), grading + actions bỏ bước "Gõ trực tiếp" (trang đã bỏ ở `f6568a5`),
+      cả 19 bộ 0 lỗi (15 bộ khác chạy trên bản build trước khi đổi nhãn nút trên điện thoại)
+- [ ] R5 Commit (ZanHwang), push, deploy frontend — hỏi owner ngay trước
+
 ## H. Ổn định trước khi đo (owner duyệt 04/12/2026; chấm bài tạm hoãn; S1 giới hạn lượt AI: không làm, ghi ở PROJECT-OVERVIEW mục 6)
 - [x] H1 S5 Xáo đáp án quiz: quy tắc "giữ thứ tự" bắt nhầm biến a, b, c, A, D trong công thức (M13: 17/48 câu không
       xáo, chọn A vẫn đúng 41,1%) → chỉ giữ khi phương án thật sự nhắc phương án khác; test; chạy lại M13 (0 USD)
