@@ -3,7 +3,7 @@
 Tài liệu tra cứu để viết Chương 4. Chỉ có số, nguồn và hạn chế: phần nhận xét owner tự viết.
 Số mục theo `docs/suon-bao-cao.md`. Thư mục `ket-qua-do\` = `D:\WORKSPACE\do an\ket-qua-do\` (ngoài repo).
 
-Tổng tiền AI cho các phép đo đợt 04–06/12: khoảng 0,45 USD.
+Tổng tiền AI cho các phép đo đợt 04–06/12: khoảng 0,45 USD (không gồm chấm bài) + 1,19 USD chấm bài (06/12).
 
 | Phép đo | Mục | Trạng thái |
 |---|---|---|
@@ -12,11 +12,11 @@ Tổng tiền AI cho các phép đo đợt 04–06/12: khoảng 0,45 USD.
 | M14 Gia sư AI, M18c rerank | 4.5.3, 4.6 | xong |
 | M13 Sinh quiz, kiểm duyệt, xáo đáp án | 4.5.4 | xong |
 | M11 Lịch ôn FSRS | 4.5.5 | xong |
-| M15 Cá nhân hoá lỗi hay gặp | 4.5.5 | **chưa** (thuộc chấm bài, tạm hoãn) |
-| M1–M8, M18d-e Chấm bài | 4.5.6 | **chưa** (chấm bài tạm hoãn từ 04/12) |
+| M15 Cá nhân hoá lỗi hay gặp | 4.5.5 | xong (06/12) |
+| M1, M2, M4 (giả lập), M6, M8, M18d Chấm bài | 4.5.6 | xong (06/12); M7, M18e không đo được (xem 4.5.6) |
 | M12 OCR tài liệu | 4.5.7 | xong |
 | M9 Thời gian phản hồi, M18a chi phí mô tả hình | 4.6 | xong (trừ phần chấm bài) |
-| M5, M6 Bộ nhớ đệm đáp án, chi phí theo bước chấm bài | 4.6 | **chưa** (chấm bài) |
+| M5, M6 Bộ nhớ đệm đáp án, chi phí theo bước chấm bài | 4.6 | xong (06/12) |
 | M17 Khảo sát SUS | 4.7 | **không làm** (owner quyết 06/12) → ghi ở 4.8 |
 
 ---
@@ -186,6 +186,102 @@ AUC ngang bậc thang cũ. M15 (cá nhân hoá lỗi hay gặp) chưa đo vì th
 
 ---
 
+## 4.5.6 Chấm bài (đo 06/12, sau plan S)
+
+Cách đo: `backend/grading_eval/run_photos.py` chạy đúng quy trình của app trên ảnh thật **nhưng không có bước người học
+kiểm tra bản đọc** (AI tự làm từ đầu đến cuối, không đưa đáp án chính thức) → đo độ tin cậy của AI khi đứng một mình.
+Bản đúng: owner duyệt 06/12 (`mau-cham-bai\duyet-ban-dung-06-12.json`). Kết quả: `ket-qua-do\20261206-13*-anh-moc-*`,
+tổng hợp `ket-qua-do\moc-06-12-do-khop.txt` (tính lại bằng `cham-lai-do-khop.py`, gộp mã câu "I.18" = "18", 0 USD).
+
+**Bộ dữ liệu (6 bộ, 62 câu tính được)**
+
+| Bộ | Môn, kiểu nộp | Ảnh | Câu tính | Bản đúng do |
+|---|---|---|---|---|
+| bo-1 | Lý 10, đề + bài làm riêng | 2 | 1 | Claude soạn từ ảnh, owner duyệt |
+| bo-2 | Sinh, đề + bài làm riêng | 2 | 2 | Claude soạn, owner duyệt |
+| bo-3-sạch | Sinh, làm trên đề | 6 | 17 | người chấm thật (dấu đỏ trên bài) |
+| bo-4 | Toán 12 THPT, làm trên đề | 2 | 6 | Claude tự giải phần I, owner duyệt |
+| bo-5 | Lý 10, viết tay cả đề | 1 | 1 | Claude soạn, owner duyệt |
+| bo-6 | Hóa 10 (oxi hóa – khử), làm trên đề, 35 câu trắc nghiệm | 2 (960×1280, ảnh đã nén) | 35 | đáp án: owner chọn; dấu khoanh: owner duyệt |
+
+**Bảng M1 — AI tự chấm, so với bản đúng**
+
+| Bộ | Trạng thái app | AI chấm được | Khớp / số đã chấm | USD | Giây |
+|---|---|---|---|---|---|
+| bo-1 | đã chấm | 1/1 | 1/1 | 0,0336 | 22 |
+| bo-2 | đã chấm | 2/2 | **0/2** (AI cho sai cả 2 câu người duyệt cho đúng) | 0,0359 | 11 |
+| bo-3-sạch | cần kiểm tra | **0/17** | – | 0,1205 | 72 |
+| bo-4 | cần kiểm tra | **0/6** | – | 0,1562 | 52 |
+| bo-5 | cần kiểm tra | **0/1** | – | 0,0135 | 8 |
+| bo-6 | cần kiểm tra (31/35 chấm, 4 giữ lại) | 31/35 | 17/31 | 0,1908 | 124 |
+| **Tổng** | | **34/62 (55%)** | **18/34 (53%)** | 0,5505 | |
+
+Vì sao không chấm được (M8, lý do app ghi):
+- bo-3-sạch: AI cho trang 5 (phần đề) "bị cắt, không có câu đầy đủ" → cả bài dừng ở bước đọc.
+- bo-5: trang viết tay cả đề lẫn bài, AI "không thể tách riêng đề in" → cả bài dừng.
+- bo-4: 19 câu, 11 câu bị giữ (thiếu đồ thị câu I.7, bài làm phần II chưa chắc) và đáp án AI lập cho câu I.5 "không khớp
+  các phương án" → **cả bài không có câu nào được chấm**. Đây là lỗi thiết kế đã thấy: một câu hỏng làm dừng cả bài
+  (ghi ở PROJECT-OVERVIEW mục 6). Trên app, bo-3-sạch và bo-5 sẽ dừng ở màn kiểm tra bản đọc cho người học sửa.
+- bo-6: 4 câu giữ lại có lý do rõ (I.15, I.24: hai phương án đọc giống hệt; I.17: nhiều phương án cùng đúng; I.18: câu
+  nằm giữa 2 ảnh).
+
+**Phân tích lỗi bo-6 (31 câu AI chấm)**
+
+| Thành phần | Đúng | Ghi chú |
+|---|---|---|
+| Đọc dấu khoanh (so với owner duyệt) | 16/31 (52%) | ảnh nén 960×1280; số câu đã đúng số in (18–35) nhờ plan S |
+| Đáp án AI tự lập (so với đáp án owner chọn) | 22/31 (71%) | các câu sai đều là xác định số oxi hóa |
+| Kết luận đúng/sai cuối cùng | 17/31 (55%) | |
+| 14 câu lệch: do đọc sai khoanh 7, do đáp án sai 2, cả hai 5 | | |
+
+**M4 (giả lập từ cùng kết quả, 0 USD)** — giữ nguyên đáp án AI lập ở lượt mốc, thay dấu khoanh bằng bản owner duyệt
+(tức là người học sửa đúng bảng "Đáp án khoanh" ở màn kiểm tra): khớp **23/31** (từ 17/31). Nếu người học tải thêm đáp án
+chính thức thì câu trắc nghiệm chỉ còn so dấu khoanh với đáp án → khớp 31/31 (theo cách chấm, không đo riêng).
+
+**M2 — đọc chữ viết tay (so `ban-chep.txt` do Claude chép, owner duyệt)**
+
+| Bộ | Sai số chữ số | Tỉ lệ chữ bị sót |
+|---|---|---|
+| bo-1 (nhiều phân số, chữ nghiêng) | 42,3% | 34,8% |
+| bo-2 (văn xuôi Sinh) | 0% | 1,9% |
+| bo-5 | 20,0% | 3,7% |
+
+**M3 / M18d — đổi model (bo-6, mỗi cấu hình 1 lần)**
+
+| Cấu hình | AI chấm | Khớp | Đọc khoanh đúng | Đáp án AI đúng | USD | Giây |
+|---|---|---|---|---|---|---|
+| Mặc định (đọc đề: gpt-4o-mini trước; giải: gpt-4o) | 31/35 | 17/31 | 16/31 | 22/31 | 0,1908 | 124 |
+| M3: đọc đề chỉ bằng gpt-4o | 27/35 | 13/27 | 12/27 | 15/27 | 0,1675 | 50 |
+| M18d: gpt-5-mini giải đáp án + lấy đề | **0/35** (đáp án không đủ cho mọi câu → cả bài dừng) | – | – | – | 0,1176 | 158 |
+
+Không rút ra được "cấu hình nào tốt hơn": mỗi cấu hình 1 lần, chênh giữa các lần chạy lớn (lần chấm thứ 2 của mặc
+định giống lần 1 ở 27/30 câu). gpt-5-mini rẻ hơn ở 2 bước đó (0,019 so với 0,080 USD) nhưng lần này không ra đáp án đủ.
+
+**M7 (mức chắc chắn)**: không đo được — khi AI tự làm (không có bước người học xác nhận bản đọc) mọi câu đều
+"Nên xem lại" (34/34 "low") đúng như thiết kế. **M18e (cắt đôi trang viết tay)**: không đo — chỉ bo-3-sạch đủ nét để
+cắt, mà bộ này dừng ở trang đề.
+
+Hạn chế: 62 câu, 6 bộ, hơn nửa từ 1 bài (bo-6); ảnh tự chụp; bản đúng của 4 bộ do Claude soạn (owner duyệt); không đo
+lại được qua nhiều lần chạy; M4 là giả lập.
+
+---
+
+## 4.5.5b Cá nhân hoá "Lỗi hay gặp" (M15, đo 06/12)
+
+`grading_eval/personalization_eval.py`, người học giả 4 bài, 7 câu sai có chủ đề và loại lỗi biết trước; gpt-4o-mini gắn
+như app. 0,002 USD. `ket-qua-do\20261206-1349-ca-nhan-hoa`.
+
+| Chỉ số | Kết quả |
+|---|---|
+| Câu được gắn nhãn | 7/7 |
+| Loại lỗi đúng | 6/7 |
+| Số tên chủ đề cho mỗi chủ đề thật (1 = luôn cùng tên) | tích phân 2, phương trình 1, đạo hàm 1 |
+| Chủ đề yếu nhất app chỉ ra | đúng (tích phân) |
+
+Ghi chú: 1 câu đạo hàm bị gắn tên "Khối tròn xoay" (sai chủ đề). Dữ liệu giả, 7 câu — chỉ minh họa.
+
+---
+
 ## 4.5.7 OCR tài liệu (M12, đo 02/12)
 
 Nguồn: `ket-qua-do\20261202-1125-ocr\report.md`. 10 trang Wikipedia chụp thành ảnh như trang scan; bản đúng = lớp
@@ -211,7 +307,7 @@ Hạn chế: 10 trang (1 trang không tính được vì bản đọc bị cắt
 | Hỏi AI (chế độ tài liệu) | 70 | 3,5 | 3,3 | – … 5,7 | M14 |
 | Tạo quiz 5 câu | 5 | 17,6 | 17,8 | 11,6 – 26,6 | M9, `ket-qua-do\20261206-0855-thoi-gian-tao-quiz` |
 | Xử lý 7 PDF (47 trang, 47 hình) đến "sẵn sàng" | 1 | ~41 cho cả 7 | – | – | 06/12, tải lên song song |
-| Chấm bài | – | chưa đo | | | hoãn |
+| Chấm bài, AI tự làm (6 bộ, 1–6 ảnh) | 6 | 48 | 37 | 8 – 124 | M1 ở 4.5.6 |
 
 - Phát hiện ở M9: 5 quiz "Tổng hợp" tạo liên tiếp trong cùng một môn → lần 4 ra 4 câu, lần 5 ra 1 câu (yêu cầu 5).
   Owner chọn chưa sửa (ít gặp khi dùng bình thường) → ghi ở 4.8.
@@ -237,7 +333,29 @@ chất lượng mô tả khi giảm độ nét).
 | Rerank (nếu bật) | ~0,0004 USD/câu hỏi + 1,4 giây |
 | Chấm câu trả lời bằng gpt-4o-mini (công cụ đo) | ~0,0001 USD/câu |
 
-Chưa đo: M5 (bộ nhớ đệm đáp án), M6 (chi phí theo bước chấm bài), ước tính chi phí/người dùng/tháng.
+**Chi phí chấm bài theo bước (M6, 6 bộ lượt mốc, tổng 0,5505 USD)**
+
+| Bước | Lượt gọi | Token vào | Token ra | USD | Tỉ lệ |
+|---|---|---|---|---|---|
+| Đọc trang (ảnh) | 38 | 397.313 | 21.038 | 0,2793 | 51% |
+| Giải đáp án (+ kiểm độc lập) | 6 | 13.743 | 6.717 | 0,1016 | 18% |
+| Lấy đề (tách câu) | 4 | 8.254 | 5.511 | 0,0758 | 14% |
+| Ghép bài làm | 5 | 17.763 | 3.103 | 0,0755 | 14% |
+| Chấm | 3 | 2.945 | 1.121 | 0,0186 | 3% |
+
+Một bài: 0,013 – 0,19 USD (bo-6, 2 ảnh 35 câu: 0,19 USD ≈ 0,0055 USD/câu).
+
+**Bộ nhớ đệm đáp án (M5, chấm lại lần 2 cùng bộ, cùng tiến trình)**
+
+| Bộ | Lần 1 | Lần 2 | Đáp án trong bộ nhớ | Kết luận giống lần 1 |
+|---|---|---|---|---|
+| bo-6 | 0,1908 USD, 124 s | 0,1765 USD, 66 s | 53 | 27/30 câu |
+| bo-3-sạch | 0,1205 USD, 72 s | 0,1719 USD, 40 s | 0 (cả bài dừng ở bước đọc nên không có đáp án để lưu) | – |
+
+Lần 2 nhanh hơn ~47% (bo-6) nhưng gần như không rẻ hơn: phần lớn chi phí là đọc ảnh (51%), bộ nhớ đệm chỉ bỏ được bước
+giải đáp án. 3/30 câu đổi kết luận giữa hai lần dù dùng lại đáp án → do đọc lại ảnh cho kết quả khác.
+
+Chưa đo: ước tính chi phí/người dùng/tháng.
 
 ---
 
@@ -249,7 +367,9 @@ Không thực hiện (owner quyết 06/12). Bộ câu hỏi SUS đã soạn sẵ
 
 ## 4.8 Dữ kiện cho phần hạn chế (đã kiểm chứng)
 
-- Chấm bài tạm hoãn từ 04/12: M1–M8, M15, M18d-e, G2.1 chưa có số.
+- Chấm bài khi AI tự làm: chỉ chấm được 55% câu, khớp 53% câu đã chấm; một câu hỏng (đáp án không khớp, trang đề
+  bị coi là cắt) làm dừng cả bài; đọc dấu khoanh trên ảnh nén đúng ~52%; đáp án AI tự lập (Hóa) đúng ~71%.
+  Bước người học kiểm tra bản đọc / tải đáp án chính thức là cần thiết (M4 giả lập: 17 → 23/31).
 - Không giới hạn lượt gọi AI mỗi người dùng (owner chọn chưa làm vì quy mô đồ án).
 - Quiz "Tổng hợp" có thể ra thiếu câu khi tạo nhiều quiz liên tiếp một môn (M9).
 - Bộ dữ liệu RAG/Gia sư AI nhỏ (70 câu, 7 tài liệu Wikipedia, lệch về Pythagoras); 17/24 câu viết lại do AI viết.

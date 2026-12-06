@@ -81,7 +81,10 @@ Neon / lập chỉ mục lại Qdrant / deploy → hỏi owner ngay trước khi
 - Owner đã tắt `RAG_RERANK` trên Render (06/12). Bỏ đo hình trong câu trả lời (`RAG_FIGURE_IN_ANSWER`, M18c phần 2).
 - [ ] Owner/nhóm test thật T1–T10 trên web (đã deploy e8afd92 / frontend 5f35125d), báo lỗi. Gồm cả việc còn từ 29/11:
       thử bằng tài khoản thật tải file, Hỏi AI, Đọc.
-- [ ] G1 viết tay (owner quyết số bài), rồi M1–M8, M15, M13, M9, M16, M17; Claude gom bảng/biểu đồ cho từng mục 4.x.
+- [x] Chấm bài (06/12, 1,19 USD): owner duyệt bản đúng bo-1/2/4/5 + chọn đáp án bo-6 (35 câu, bài của owner);
+      mốc 6 bộ (M1, M2, M6, M8, thời gian), M5 (--twice bo-3-sạch, bo-6), M3 + M18d (bo-6), M4 giả lập, M15.
+      Số liệu: `docs/so-lieu-bao-cao.md` 4.5.6, 4.5.5b, 4.6. Không đo: M7 (AI tự làm → mọi câu "low"), M18e (không bộ nào
+      phù hợp), G1 viết tay, M17 (bỏ).
 
 ## S. Chấm bài đợt 2 (owner duyệt 06/12/2026; giao diện duyệt theo `D:\WORKSPACE\do an\mau-giao-dien-cham-bai.html`)
 - [x] S1 Máy chủ: trang chỉ có dấu khoanh = đọc được (`usable`); AI ghi đúng số câu in; EXAM_OCR_VERSION 2; xác nhận nhận
@@ -94,7 +97,9 @@ Neon / lập chỉ mục lại Qdrant / deploy → hỏi owner ngay trước khi
       LaTeX trong JSON dễ hỏng "\f"); 33 mẫu (formula-probe) đều vẽ đúng
 - [~] S5 (06/12) pytest 603 + 1 bỏ qua, unit 77, tsc, eslint 0 lỗi, build; bản đóng gói 19 bộ bấm thử 0 lỗi (confirm 35,
       onpaper 29, grading 17 viết lại theo trang mới; 7 tệp bộ thử bị Windows dọn khỏi Temp → dựng lại từ lịch sử phiên,
-      home/layer chỉnh cho khớp dữ liệu mẫu). [ ] Commit, push, deploy — hỏi owner
+      home/layer chỉnh cho khớp dữ liệu mẫu; bộ thử chép ra `D:\WORKSPACE\do an\bo-bam-thu\`). Commit `96eee95`, push;
+      Render 13:10 (`PageConfirm.choices` có trong openapi, `/health/deep` ok); frontend `ffe155c6` (/, /login, /workspace
+      200; "Nộp bài mới" có trong code trên web). [ ] Owner thử thật 2 ảnh "Làm trên đề".
 
 ## R. Màn kiểm tra bản đọc kiểu màn Đọc (owner duyệt 06/12/2026; chỉ frontend, máy chủ vẫn đọc 2 lượt)
 Owner: phải kiểm quá nhiều — ảnh "Làm trên đề" hiện 2 lần. Chọn: toàn màn hình từng ảnh; mỗi ảnh 1 lần, tab Đề / Bài làm.
@@ -180,8 +185,13 @@ Owner: phải kiểm quá nhiều — ảnh "Làm trên đề" hiện 2 lần. C
 - [x] 9.1 Chuyển các API hỏi CSDL đồng bộ trong hàm async sang luồng phụ (gồm API Hôm nay)
 ### Cá nhân hoá chấm bài — bổ sung (owner duyệt P1, P2)
 - [x] P1 (API `GET /exams/submissions/{id}/mistakes`, `topic-hint.tsx`) Trang kết quả chấm: câu sai thuộc chủ đề đã sai trước đó → "Bạn đã sai chủ đề này N lần" + nút tạo quiz luyện (hiện khi gắn lỗi chạy nền xong)
-- [x] P2 (`weak-topics-card.tsx` ở cột phải Hôm nay, ẩn khi chưa có lỗi) Trang Hôm nay: thẻ 1–3 chủ đề yếu nhất (xếp theo 7.2) + nút tạo quiz
+- [x] P2 (`weak-topics-card.tsx` ở cột phải Hôm nay, ẩn khi chưa có lỗi) Trang Hôm nay: thẻ 1–3 chủ đề yếu nhất (xếp theo 7.2) + nút tạo quiz — **đã gỡ 06/12 theo ý owner** (giữ giao diện Hôm nay như cũ; chủ đề nên ôn chỉ còn ở tab "Lỗi hay gặp")
 ### Thứ tự code (một lần, sau khi duyệt đủ 9 phần)
 - [x] Z1 Xử lý tài liệu + tìm kiếm + Đọc + Lộ trình (1.x, 2.x, 3.1, 4.1)  - [x] Z2 Quiz (5.1, 5.2)  - [x] Z3 Chấm bài (6.x, chưa đo)
 - [x] Z4 Lỗi hay gặp + cá nhân hoá (7.x, P1, P2)  - [x] Z5 9.1 (22 route không await → `def`; `spawn` gọi được từ luồng phụ)  - [x] Z6 pytest 663 + 1 bỏ qua, unit 68, tsc, eslint 0 lỗi, build, 18 bộ bấm thử 0 lỗi (03/12); cập nhật hướng dẫn đo (cờ mới, phép đo A/B)
 - [x] Z7 Rút gọn PROJECT-OVERVIEW.md 563 → 252 dòng (owner chọn từng mục 03/12)
+
+### T — Bỏ thẻ "Chủ đề nên ôn" khỏi Hôm nay (owner duyệt 06/12/2026)
+- [x] T1 bỏ thẻ ở `dashboard-page.tsx`, xóa `weak-topics-card.tsx`  - [x] T2 bộ bấm thử `mistakes`: Hôm nay không có thẻ kể cả khi có lỗi
+- [x] T3 tsc, eslint 0 lỗi, unit 70/70, build; bộ mistakes, home, layer 0 lỗi  - [x] T4 tài liệu  - [ ] T5 commit, push, deploy frontend (hỏi trước)
+- [x] Xóa dữ liệu thử "[Dữ liệu thử]" trên tài khoản owner (06/12: 6 bài, 19 lỗi; kiểm lại còn 0)

@@ -35,7 +35,7 @@ hình chạy song song; tìm kiếm câu hỏi nối tiếp nhúng 2 câu một 
 Đọc dùng lại bản tóm tắt cũ (gõ "tóm tắt lại" để làm mới); Lộ trình bỏ phần chồng lấn giữa các đoạn; quiz lọc câu gần
 trùng (cặp tiếng liền nhau + cùng đáp án); lịch ôn FSRS; nén ảnh bài làm lớn ngay trên máy (> 2048 px hoặc > 1,5 MB);
 kết quả chấm hiện trước, gắn lỗi chạy nền; "Lỗi hay gặp" xếp theo lỗi gần đây nặng hơn (nửa đời 30 ngày) và gộp tên
-chủ đề chỉ khác dấu câu/hoa-thường; gợi ý "Bạn đã sai chủ đề này N lần" ở kết quả chấm; thẻ "Chủ đề nên ôn" ở Hôm nay.
+chủ đề chỉ khác dấu câu/hoa-thường; gợi ý "Bạn đã sai chủ đề này N lần" ở kết quả chấm.
 
 **Cờ mới, mặc định TẮT / giữ như cũ — chỉ bật sau khi đo (M18):**
 
