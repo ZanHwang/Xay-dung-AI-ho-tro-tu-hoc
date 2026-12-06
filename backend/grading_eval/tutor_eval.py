@@ -76,12 +76,22 @@ def main() -> None:
         headers = {"Authorization": f"Bearer {token}"}
         rows = []
         for question in load(args.questions, args.n):
-            started = time.perf_counter()
-            response = client.post(f"{api}/conversations/chat", headers=headers, json={
-                "content": question["cau_hoi"], "mode": "rag", "subject_id": args.subject_id})
+            # A dropped connection is retried once after a pause, then counted
+            # as a server error - one hiccup must not end the whole run.
+            response, attempts = None, 0
+            while response is None and attempts < 2:
+                attempts += 1
+                started = time.perf_counter()
+                try:
+                    response = client.post(f"{api}/conversations/chat", headers=headers, json={
+                        "content": question["cau_hoi"], "mode": "rag", "subject_id": args.subject_id})
+                except httpx.TransportError as exc:
+                    print(f"{question['id']}: lỗi kết nối lần {attempts} ({type(exc).__name__})", flush=True)
+                    time.sleep(15)
             seconds = round(time.perf_counter() - started, 2)
-            if response.status_code != 200:
-                rows.append({"id": question["id"], "error": response.status_code, "seconds": seconds})
+            if response is None or response.status_code != 200:
+                rows.append({"id": question["id"], "error": response.status_code if response else "ngat-ket-noi",
+                             "seconds": seconds, "lan_thu": attempts})
                 continue
             body = response.json()
             answer = body["message"]["content"]
@@ -91,7 +101,7 @@ def main() -> None:
             rows.append({"id": question["id"], "seconds": seconds, "ket_luan": verdict.get("ket_luan"),
                          "ly_do": verdict.get("ly_do", ""), "trich_dung_trang": right_page,
                          "cau_hoi": question["cau_hoi"], "tra_loi": answer, "judge_usd": verdict["usd"]})
-            print(f"{question['id']}: {verdict.get('ket_luan')} · trang {'đúng' if right_page else 'sai'} · {seconds} s")
+            print(f"{question['id']}: {verdict.get('ket_luan')} · trang {'đúng' if right_page else 'sai'} · {seconds} s", flush=True)
     done = [r for r in rows if "error" not in r]
     times = [r["seconds"] for r in rows]
     count = {k: sum(r["ket_luan"] == k for r in done) for k in ("dung", "mot_phan", "sai")}

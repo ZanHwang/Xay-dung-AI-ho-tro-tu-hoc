@@ -63,7 +63,22 @@ Neon / lập chỉ mục lại Qdrant / deploy → hỏi owner ngay trước khi
       (`research/rag_eval/results/ket-qua.md`). Cấu hình app (ký tự 500/100, lai bỏ từ phổ biến, 768): hit@1 0,743,
       hit@8 0,943, MRR 0,802; vector riêng 0,643 / 0,886 / 0,722. Không cách chia đoạn nào tốt hơn rõ → giữ, không lập
       chỉ mục lại. Rerank (đo ở 1536): hit@1 0,714 → 0,871 (McNemar p = 0,007), hit@8 không đổi → [ ] owner quyết RAG_RERANK.
-- [ ] Tài khoản thử + subject-id → M14 Gia sư AI (sau M10).
+- [x] M14 lần 1 (06/12, cấu hình web hiện tại: lai bỏ từ phổ biến, 768, chưa rerank; tài khoản thử, môn "Đo M14"
+      `83914ce1-…`, 7 PDF Wikipedia; 70 câu M10): đúng 58/70, một phần 9, sai 3; trích đúng trang 64/70; 3,5 s trung
+      bình (trung vị 3,3, chậm nhất 5,7); 0 lỗi máy chủ (lần chạy đầu bị ngắt ở câu 3 → `tutor_eval` thử lại 1 lần).
+      `ket-qua-do\20261206-0854-gia-su-ai`. [ ] owner kiểm tay 10 câu (`kiem-tay-m14.html` cùng thư mục).
+- [x] M18c rerank (06/12, owner bật `RAG_RERANK=true` trên Render; M14 lần 2 `ket-qua-do\20261206-0920-gia-su-ai`):
+      đúng 61/70 (tắt: 58), một phần 5, sai 4; trích đúng trang 66/70 (tắt: 64); 4,9 s trung bình (tắt: 3,5), trung vị
+      4,6, chậm nhất 9,3. So từng câu: đúng hơn 5, kém hơn 2 (McNemar p = 0,45); trang hơn 2, kém 0 (p = 0,5);
+      62/70 kết luận giống nhau. Không khác biệt có ý nghĩa, chậm hơn 1,4 s. [ ] owner quyết giữ/tắt.
+- [x] M9 tạo quiz (06/12, 5 lần, 5 câu): trung bình 17,6 s (11,6–26,6), `ket-qua-do\20261206-0855-thoi-gian-tao-quiz`.
+      Phát hiện: lần 4 ra 4 câu, lần 5 ra 1 câu (yêu cầu 5) → PROJECT-OVERVIEW mục 6; owner chọn chưa sửa (ít gặp,
+      ghi vào hạn chế).
+- [-] M17 SUS: owner chọn KHÔNG làm (06/12). Tài liệu đã soạn giữ ở `ket-qua-do\khao-sat-sus.md` nếu đổi ý;
+      mục 4.10 của sườn báo cáo cần bỏ hoặc đổi.
+- M14 kiểm tay (06/12): owner đồng ý 8/10; 2 câu không đồng ý (87, 89) do trang kiểm của Claude hiện công thức dạng mã
+  thô (web vẽ bằng KaTeX) → xét lại 2 câu trên `kiem-tay-m14-lan2.html` (có vẽ công thức): đồng ý cả 2 → **10/10**.
+- Owner đã tắt `RAG_RERANK` trên Render (06/12). Bỏ đo hình trong câu trả lời (`RAG_FIGURE_IN_ANSWER`, M18c phần 2).
 - [ ] Owner/nhóm test thật T1–T10 trên web (đã deploy e8afd92 / frontend 5f35125d), báo lỗi. Gồm cả việc còn từ 29/11:
       thử bằng tài khoản thật tải file, Hỏi AI, Đọc.
 - [ ] G1 viết tay (owner quyết số bài), rồi M1–M8, M15, M13, M9, M16, M17; Claude gom bảng/biểu đồ cho từng mục 4.x.

@@ -407,7 +407,11 @@ def test_each_page_and_figure_sends_a_heartbeat(ai, monkeypatch):
     assert beats == [document_id] * 3
 
 
-def test_pages_read_before_the_quota_ran_out_are_kept(ai):
+def test_pages_read_before_the_quota_ran_out_are_kept(ai, monkeypatch):
+    # One page at a time, so pages 1 and 2 are read before page 3 fails. In
+    # parallel a slow machine could see page 3 fail while page 2 was still on
+    # its way - that page is rightly dropped (not paid for), and the test was flaky.
+    monkeypatch.setattr(document_service.settings, "vision_concurrency", 1)
     document_id, user_id = add_document(scanned_pdf(6))
 
     def quota_after_two(page_no):
