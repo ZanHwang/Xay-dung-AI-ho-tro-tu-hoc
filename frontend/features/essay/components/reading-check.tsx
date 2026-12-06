@@ -1,13 +1,16 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Check, CheckCheck, ChevronLeft, ChevronRight, Maximize2, ScanText, X, ZoomIn, ZoomOut } from "lucide-react";
+import {
+  AlertTriangle, Check, CheckCheck, ChevronLeft, ChevronRight, Eye, Maximize2, PencilLine, Plus, ScanText, X, ZoomIn, ZoomOut,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useModalLayer } from "@/hooks/use-modal-layer";
 import { PdfViewer } from "@/features/reading/components/pdf-viewer";
-import { examApi, type ExamFile, type PageReading, type Submission } from "../services/exam-api";
+import { MathText } from "@/features/tutor/components/math-text";
+import { examApi, type CircledAnswer, type ExamFile, type PageReading, type Submission } from "../services/exam-api";
 
 /** One photo (or one page of a PDF) and every reading the AI made of it: a
  * "Làm trên đề" photo is read twice - its printed questions (exam) and the
@@ -133,8 +136,99 @@ function OriginalImage({ submissionId, group }: { submissionId: string; group: I
   return <ZoomableImage url={state.url} alt={group.name} />;
 }
 
+const LETTERS = ["A", "B", "C", "D"];
+
+/** The circled answers of an answer page, to check against the photo: the
+ * question number (as printed), the options marked, remove, add (plan S2). */
+function CircledTable({ rows, disabled, onChange }: {
+  rows: CircledAnswer[]; disabled: boolean; onChange: (rows: CircledAnswer[]) => void;
+}) {
+  const letters = [...new Set([...LETTERS, ...rows.flatMap((row) => row.selected_options)])].sort();
+  const set = (at: number, next: CircledAnswer) => onChange(rows.map((row, index) => (index === at ? next : row)));
+  function add() {
+    const last = Number(rows.at(-1)?.label);
+    onChange([...rows, { label: Number.isFinite(last) && rows.length ? String(last + 1) : "", selected_options: [] }]);
+  }
+  return (
+    <div className="space-y-1">
+      <b className="block">Đáp án khoanh AI đọc được <span className="meta font-normal">— bấm để sửa</span></b>
+      <div className="circled" role="group" aria-label="Đáp án khoanh">
+        {rows.length ? null : <p className="meta px-3 py-2">AI không thấy đáp án khoanh nào trên ảnh này.</p>}
+        {rows.map((row, at) => (
+          <div key={at} className="circled-row">
+            <span className="meta">Câu</span>
+            <input
+              className="input circled-num" value={row.label} disabled={disabled} maxLength={48} inputMode="numeric"
+              aria-label={`Số câu của dòng ${at + 1}`}
+              onChange={(event) => set(at, { ...row, label: event.currentTarget.value })}
+            />
+            {letters.map((letter) => {
+              const on = row.selected_options.includes(letter);
+              return (
+                <button
+                  key={letter} type="button" className={`circled-opt${on ? " is-on" : ""}`} disabled={disabled}
+                  aria-pressed={on} aria-label={`Câu ${row.label || at + 1}: ${letter}`}
+                  onClick={() => set(at, { ...row, selected_options: on ? row.selected_options.filter((item) => item !== letter) : [letter] })}
+                >
+                  {letter}
+                </button>
+              );
+            })}
+            {row.selected_options.length ? null : <span className="pill pill-amber">bỏ trống</span>}
+            <button
+              type="button" className="circled-del" disabled={disabled} aria-label={`Xóa câu ${row.label || at + 1}`}
+              onClick={() => onChange(rows.filter((_, index) => index !== at))}
+            >
+              <X className="size-4" aria-hidden />
+            </button>
+          </div>
+        ))}
+        <div className="circled-add">
+          <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={add}>
+            <Plus aria-hidden /> Thêm câu
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A reading shown with its formulas drawn; "Sửa" opens the raw text (plan S4). */
+function ReadingText({ label, text, limit, disabled, editing, onEditing, onText, placeholder }: {
+  label: string; text: string; limit: number; disabled: boolean; editing: boolean;
+  onEditing: (editing: boolean) => void; onText: (text: string) => void; placeholder?: string;
+}) {
+  const raw = editing || !text.trim();
+  return (
+    <div className="check-text">
+      <div className="flex items-center gap-2">
+        <b className="grow">{label}</b>
+        {text.trim() ? (
+          <Button type="button" variant="outline" size="sm" onClick={() => onEditing(!editing)}>
+            {editing ? <><Eye aria-hidden /> Xem</> : <><PencilLine aria-hidden /> Sửa</>}
+          </Button>
+        ) : null}
+      </div>
+      {raw ? (
+        <textarea
+          className="input w-full font-mono text-sm" value={text} maxLength={limit} disabled={disabled}
+          aria-label={label} placeholder={placeholder}
+          onChange={(event) => onText(event.currentTarget.value)}
+        />
+      ) : (
+        <MathText className="check-preview">{text}</MathText>
+      )}
+    </div>
+  );
+}
+
+/** A reading has something to grade: text, or (answer pages) circled answers. */
+export function hasContent(page: PageReading, text: string, marks: CircledAnswer[] | undefined): boolean {
+  return Boolean(text.trim()) || (page.role === "answer" && (marks ?? []).some((mark) => mark.selected_options.length));
+}
+
 export function ReadingCheck({
-  submission, groups, title, note, texts, onText, textLimit, fixer, busy, error, canConfirm, onConfirm, onClose,
+  submission, groups, title, note, texts, onText, choices, onChoices, textLimit, fixer, busy, error, canConfirm, onConfirm, onClose,
 }: {
   submission: Submission;
   groups: ImageGroup[];
@@ -143,6 +237,9 @@ export function ReadingCheck({
   note: string;
   texts: Record<string, string>;
   onText: (key: string, value: string) => void;
+  /** The circled answers of each answer reading, as checked so far. */
+  choices: Record<string, CircledAnswer[]>;
+  onChoices: (key: string, rows: CircledAnswer[]) => void;
   /** "Nhờ AI sửa" for one reading (kept in exam-confirm.tsx). */
   fixer: (text: string, onFixed: (text: string) => void) => React.ReactNode;
   busy: boolean;
@@ -154,6 +251,7 @@ export function ReadingCheck({
   const [index, setIndex] = useState(0);
   const [seen, setSeen] = useState<Set<string>>(() => new Set(groups[0] ? [groups[0].key] : []));
   const [tabs, setTabs] = useState<Record<string, string>>({});
+  const [editing, setEditing] = useState<Record<string, boolean>>({});
   const narrow = useIsMobile();
   const layerRef = useModalLayer(onClose);
   const group = groups[Math.min(index, groups.length - 1)];
@@ -162,8 +260,10 @@ export function ReadingCheck({
   const reading = group.readings.find((item) => item.role === role) ?? group.readings[0];
   const key = readingKey(reading);
   const text = texts[key] ?? "";
-  const unclear = (item: ImageGroup) => item.readings.some((page) => !page.readable);
-  const blank = (item: ImageGroup) => item.readings.some((page) => !(texts[readingKey(page)] ?? "").trim());
+  const filled = (page: PageReading) => hasContent(page, texts[readingKey(page)] ?? "", choices[readingKey(page)]);
+  // the AI was unsure, or nothing is left to grade on it
+  const flagged = (page: PageReading) => !filled(page) || (!page.readable && !(page.role === "answer" && filled(page)));
+  const needsLook = (item: ImageGroup) => item.readings.some(flagged);
 
   function go(next: number) {
     const target = groups[next];
@@ -207,28 +307,28 @@ export function ReadingCheck({
                     onClick={() => setTabs((previous) => ({ ...previous, [group.key]: item.role }))}
                   >
                     {readingLabel[item.role] ?? item.role}
-                    {!item.readable || !(texts[readingKey(item)] ?? "").trim() ? <AlertTriangle className="ml-1 inline size-4" aria-label="chưa đọc rõ" /> : null}
+                    {flagged(item) ? <AlertTriangle className="ml-1 inline size-4" aria-label="cần xem" /> : null}
                   </button>
                 ))}
               </div>
             ) : null}
-            <div className="flex flex-wrap items-center gap-2">
-              <b>{group.readings.length > 1 ? `Phần ${(readingLabel[reading.role] ?? "").toLowerCase()}` : readingLabel[reading.role] ?? "Bản đọc"}</b>
-              {reading.readable ? null : <span className="pill pill-amber">Chưa đọc rõ</span>}
-            </div>
+            {reading.readable || (filled(reading) && reading.role === "answer") ? null : <span className="pill pill-amber self-start">Chưa đọc rõ</span>}
             {reading.reading_note ? <p className="meta">AI ghi chú: {reading.reading_note}</p> : null}
-            <label className="check-text">
-              <span className="text-sm font-medium">Bản AI đọc (sửa cho đúng với ảnh)</span>
-              <textarea
-                className="input w-full font-mono text-sm"
-                value={text}
-                maxLength={textLimit}
-                disabled={busy}
-                onChange={(event) => onText(key, event.currentTarget.value)}
-              />
-            </label>
-            {!text.trim() ? <p className="meta">Hãy chép lại nội dung phần này.</p> : null}
-            {fixer(text, (fixed) => onText(key, fixed))}
+            {reading.role === "answer" ? (
+              <CircledTable rows={choices[key] ?? []} disabled={busy} onChange={(rows) => onChoices(key, rows)} />
+            ) : null}
+            <ReadingText
+              key={key}
+              label={reading.role === "answer" ? "Phần viết tay (nếu có)" : `Bản AI đọc phần ${(readingLabel[reading.role] ?? "").toLowerCase()}`}
+              text={text} limit={textLimit} disabled={busy}
+              editing={editing[key] ?? false} onEditing={(on) => setEditing((previous) => ({ ...previous, [key]: on }))}
+              onText={(value) => onText(key, value)}
+              placeholder={reading.role === "answer" ? "Không có chữ viết tay trên ảnh này." : "Hãy chép lại nội dung phần này."}
+            />
+            {!filled(reading) ? (
+              <p className="meta">{reading.role === "answer" ? "Hãy thêm đáp án khoanh hoặc chép phần viết tay." : "Hãy chép lại nội dung phần này."}</p>
+            ) : null}
+            {fixer(text, (fixed) => { onText(key, fixed); setEditing((previous) => ({ ...previous, [key]: true })); })}
             {error ? <p role="alert" className="error-box">{error}</p> : null}
           </div>
         </ResizablePanel>
@@ -240,7 +340,7 @@ export function ReadingCheck({
         </Button>
         <div className="check-strip" role="group" aria-label="Chọn ảnh">
           {groups.map((item, at) => {
-            const flag = blank(item) || unclear(item);
+            const flag = needsLook(item);
             const state = flag ? "cần xem" : seen.has(item.key) ? "đã xem" : "chưa xem";
             return (
               <button

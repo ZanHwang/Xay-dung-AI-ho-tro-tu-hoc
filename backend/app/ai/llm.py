@@ -19,10 +19,18 @@ logger = logging.getLogger(__name__)
 # Worded as a pure display rule: an earlier "Khi viết công thức / biểu thức
 # toán..." made the model read "công thức tiếng Anh" (English grammar
 # structures) as maths formulas in English (measured: 4/4 times).
+# Plan S4 (06/12/2026): the display rules the renderer needs - Vietnamese
+# words inside a formula in \text{} (else they lose their spaces), chemistry
+# in \ce{}, units in \text{}, and "$" kept for formulas only (a price written
+# "$5" next to a formula breaks both). The frontend repairs these too
+# (frontend/features/tutor/services/math-text.ts); this avoids them at the source.
 MATH_RULE = (
     "- Quy tắc trình bày (không nói gì về chủ đề câu hỏi): ký hiệu hay biểu thức "
     "toán học nào xuất hiện trong câu trả lời thì bọc trong $...$ (trong dòng) hoặc "
-    "$$...$$ (riêng dòng), ví dụ $x^2$, $\\frac{a}{b}$ — không viết trần như x^2 hay a/b."
+    "$$...$$ (riêng dòng), ví dụ $x^2$, $\\frac{a}{b}$ — không viết trần như x^2 hay a/b. "
+    "Chữ tiếng Việt trong công thức đặt trong \\text{...}, ví dụ $v = \\frac{\\text{quãng đường}}{t}$; "
+    "đơn vị viết $9{,}8\\ \\text{m/s}^2$; công thức và phương trình hóa học dùng \\ce{...}, ví dụ "
+    "$\\ce{2H2 + O2 -> 2H2O}$. Dấu $ chỉ dùng cho công thức: tiền tệ viết USD hoặc đồng."
 )
 
 

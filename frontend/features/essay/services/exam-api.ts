@@ -81,7 +81,7 @@ export interface PageReading {
   role: FileRole; file: string; page: number; text: string; readable: boolean;
   /** What the AI says it could not read well on this page. */
   reading_note?: string;
-  choices: { label: string; selected_options: string[] }[];
+  choices: CircledAnswer[];
   /** The learner already checked / corrected this reading. */
   confirmed?: boolean;
 }
@@ -106,8 +106,13 @@ export interface PaperMistakes {
   items: PaperMistake[];
 }
 
+/** One circled answer: the question number printed on the paper and the options marked. */
+export interface CircledAnswer { label: string; selected_options: string[] }
+
 export interface PageConfirm {
   role: FileRole; file: string; page: number; text: string;
+  /** Answer pages: the circled answers as the learner checked them. */
+  choices?: CircledAnswer[];
 }
 
 async function appendFiles(form: FormData, field: UploadRole, files: File[]) {

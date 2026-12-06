@@ -26,7 +26,9 @@ from app.services.written_exam import HEADER, NUMBER, QUESTION_LABEL, QUESTION_N
 from app.services.written_official import OfficialRubricConflict, parse_written_official
 
 CENT = Decimal("0.01")
-EXAM_OCR_VERSION = 1
+# 2 (06/12/2026): circled answers carry the question number printed on the
+# paper, not 1, 2, 3...; readings made before are read again on "Chấm lại".
+EXAM_OCR_VERSION = 2
 # Output cap of one page reading. Real pages took 450-1 200 tokens (02/12/2026);
 # one reading of a 6-page exam ran on to the old 12 000 cap and failed the
 # whole submission. A reading cut at this cap is retried, then the page alone
@@ -153,6 +155,7 @@ PAGE_PROMPTS = {
         "Chỉ đặt letter_only=true cho phiếu riêng chỉ có ô/chữ cái đáp án, không chứa nội dung phương án. "
         "Đánh dấu readable=false nếu có phần không rõ, nhưng vẫn trả về các dấu chọn đã đọc chắc. "
         "Chỉ ghi chữ thực sự được chọn, giữ nguyên số câu; dùng A cho Đúng và B cho Sai. "
+        "label là đúng số câu in trên giấy (\"Câu 18\" thì label \"18\"); không tự đánh số lại từ 1. "
         "Không đưa dãy phương án in sẵn, tiêu đề, ký hiệu hoặc lời giải tự luận vào choices."
     ),
     "official": "Đọc nguyên văn đáp án chính thức, mã đề, lời giải, tiêu chí và điểm từng ý.",
@@ -330,7 +333,8 @@ async def read_pages(pages: list[ExamPage], limiter: asyncio.Semaphore) -> list[
                 role=page.role, file=page.name, page=page.number, readable=False, text="",
             )
         prompt = (
-            f"{PAGE_PROMPTS[page.role]} Chép đúng dữ liệu thấy được, công thức dùng LaTeX trong $...$. "
+            f"{PAGE_PROMPTS[page.role]} Chép đúng dữ liệu thấy được, công thức dùng LaTeX trong $...$ "
+            "(chữ tiếng Việt trong công thức đặt trong \\text{...}, công thức hóa học dùng \\ce{...}). "
             "Không giải, không sửa nội dung và không điền phần thiếu. Đánh dấu [không đọc được] "
             "ở chỗ mơ hồ, thiếu góc, mất dòng hoặc không phân biệt được dấu chọn. "
             "Nếu đây thực sự là một trang trống nhưng ảnh rõ, ghi [trang trống]. "
@@ -356,7 +360,10 @@ async def read_pages(pages: list[ExamPage], limiter: asyncio.Semaphore) -> list[
         # Cost step C2: the cheaper model reads first; a page it is unsure of
         # (or cannot read) is read again by the stronger one.
         def usable(result: OcrResult | None) -> bool:
-            return (result is not None and result.readable and bool(result.text.strip())
+            # An answer page where the learner only circled options has no
+            # text, only its marks (choices) - that is a full reading too.
+            marked = page.role == "answer" and any(item.selected_options for item in result.choices) if result else False
+            return (result is not None and result.readable and (bool(result.text.strip()) or marked)
                     and "[không đọc được]" not in result.text.lower())
 
         async def read_image(text: str, image: bytes) -> OcrResult | None:

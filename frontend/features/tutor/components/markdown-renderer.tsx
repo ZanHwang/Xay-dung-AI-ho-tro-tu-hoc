@@ -5,33 +5,31 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 // Loaded with this chunk only (see markdown-content.tsx), not on every page.
+// mhchem adds \ce{} and \pu{} (chemistry) to the KaTeX rehype-katex uses -
+// one KaTeX in the app (package.json pins the version rehype-katex has).
+import "katex/contrib/mhchem";
 import "katex/dist/katex.min.css";
+import { prepareMarkdown } from "../services/math-text";
 
 export type MarkdownContentProps = {
   children: string;
   className?: string;
   allowImages?: boolean;
+  /** A line inside a button or a sentence (quiz options): paragraphs become spans. */
+  inline?: boolean;
 };
 
-// remark-math only recognizes $...$/$$...$$ - but the model (and OCR'd
-// document text, see backend/app/ai/vision.py) sometimes uses the other
-// common LaTeX delimiters \(...\)/\[...\] instead, which would otherwise show
-// up as raw text. Normalize those to $/$$ BEFORE handing the text to
-// ReactMarkdown, so math renders regardless of which style was used -
-// applies everywhere this component is used (chat, RAG, "Học"), not just
-// wherever a caller remembered to ask the model nicely.
-function normalizeMathDelimiters(text: string): string {
-  return text
-    .replace(/\\\[([\s\S]*?)\\\]/g, (_match, expr: string) => `$$${expr}$$`)
-    .replace(/\\\(([\s\S]*?)\\\)/g, (_match, expr: string) => `$${expr}$`);
-}
-
-export default function MarkdownRenderer({ children, className, allowImages = true }: MarkdownContentProps) {
+// The text is made drawable first (services/math-text.ts): \(..\)/\[..\]
+// become $/$$, a "$" that is not maths (prices, code variables) stays text,
+// Vietnamese words inside a formula go in \text{}, and commands KaTeX lacks
+// are rewritten - everywhere this component is used (chat, reading, "Học",
+// exam results, quizzes).
+export default function MarkdownRenderer({ children, className, allowImages = true, inline = false }: MarkdownContentProps) {
   const components = useMemo(
     () =>
       ({
         // Keep table/text readable inside chat bubbles
-        p: ({ children: c }) => <p className="my-1.5 leading-6">{c}</p>,
+        p: ({ children: c }) => (inline ? <span>{c}</span> : <p className="my-1.5 leading-6">{c}</p>),
         ul: ({ children: c }) => <ul className="my-1.5 list-disc pl-5 space-y-0.5">{c}</ul>,
         ol: ({ children: c }) => <ol className="my-1.5 list-decimal pl-5 space-y-0.5">{c}</ol>,
         code: ({ className: codeClass, children: c }) => {
@@ -45,25 +43,26 @@ export default function MarkdownRenderer({ children, className, allowImages = tr
           );
         },
       }) satisfies Components,
-    []
+    [inline]
   );
 
   if (!children?.trim()) {
-    return <p className="whitespace-pre-wrap break-words text-sm leading-6">{children}</p>;
+    return inline ? <span className={className}>{children}</span> : <p className="whitespace-pre-wrap break-words text-sm leading-6">{children}</p>;
   }
 
-  const normalized = normalizeMathDelimiters(children);
+  const normalized = prepareMarkdown(children);
+  const Wrapper = inline ? "span" : "div";
 
   return (
-    <div className={`text-sm ${className ?? ""}`}>
+    <Wrapper className={inline ? className : `text-sm ${className ?? ""}`}>
       <ReactMarkdown
         remarkPlugins={[remarkMath]}
-        rehypePlugins={[rehypeKatex]}
+        rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]}
         disallowedElements={allowImages ? undefined : ["img"]}
         components={components}
       >
         {normalized}
       </ReactMarkdown>
-    </div>
+    </Wrapper>
   );
 }

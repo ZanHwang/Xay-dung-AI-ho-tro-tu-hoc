@@ -1,10 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCheck, ScanText, Wand2 } from "lucide-react";
+import { ScanText, Wand2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { examApi, type PageReading, type Submission } from "../services/exam-api";
-import { ReadingCheck, groupByImage, readingKey } from "./reading-check";
+import { examApi, type CircledAnswer, type PageReading, type Submission } from "../services/exam-api";
+import { ReadingCheck, groupByImage, hasContent, readingKey } from "./reading-check";
 
 /** Most characters the server takes for one page reading. */
 export const PAGE_TEXT_LIMIT = 18000;
@@ -72,18 +72,20 @@ function AskAiToFix({ submission, text, disabled, onFixed }: {
 }
 
 /**
- * A short card in the grading page, and the full-screen check (reading-check.tsx)
- * it opens: one photo at a time, each photo once - a "Làm trên đề" photo has a
- * tab for its printed questions and one for the handwriting. Opens by itself
- * when the AI has just read the pages (review) or the learner asked to edit;
- * closing keeps what was typed.
+ * The full-screen check (reading-check.tsx): one photo at a time, each photo
+ * once - a "Làm trên đề" photo has a tab for its printed questions and one for
+ * the learner's work; an answer reading shows its circled answers as a table.
+ * `bare`: only the check (opened from "Bài đã nộp" or "Sửa bản đọc"); closing
+ * it calls onCancel. Otherwise a short card that opens it (pages the AI could
+ * not read, on a result). Closing keeps what was typed while mounted.
  */
 export function ConfirmReadings({
-  submission, mode, disabled = false, onUpdated, onCancel,
+  submission, mode, disabled = false, bare = false, onUpdated, onCancel,
 }: {
   submission: Submission;
   mode: ConfirmMode;
   disabled?: boolean;
+  bare?: boolean;
   onUpdated: (next: Submission) => void;
   onCancel?: () => void;
 }) {
@@ -91,13 +93,15 @@ export function ConfirmReadings({
   const [texts, setTexts] = useState<Record<string, string>>(
     () => Object.fromEntries(pages.map((page) => [pageKey(page), page.text])),
   );
-  const [open, setOpen] = useState(mode !== "unsure");
+  const [choices, setChoices] = useState<Record<string, CircledAnswer[]>>(
+    () => Object.fromEntries(pages.filter((page) => page.role === "answer").map((page) => [pageKey(page), page.choices ?? []])),
+  );
+  const [open, setOpen] = useState(bare);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   if (!pages.length) return null;
   const groups = groupByImage(pages, submission.files);
-  const empty = pages.some((page) => !(texts[pageKey(page)] ?? "").trim());
-  const unclear = groups.filter((group) => group.readings.some((page) => !page.readable)).length;
+  const empty = pages.some((page) => !hasContent(page, texts[pageKey(page)] ?? "", choices[pageKey(page)]));
   const [title, note] = titles[mode];
 
   async function confirm() {
@@ -106,6 +110,10 @@ export function ConfirmReadings({
     try {
       onUpdated(await examApi.confirmPages(submission, pages.map((page) => ({
         role: page.role, file: page.file, page: page.page, text: (texts[pageKey(page)] ?? "").trim(),
+        ...(page.role === "answer" ? {
+          choices: (choices[pageKey(page)] ?? []).map((row) => ({ label: row.label.trim(), selected_options: row.selected_options }))
+            .filter((row) => row.label && row.selected_options.length),
+        } : {}),
       }))));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Chưa gửi được bản đọc.");
@@ -114,43 +122,39 @@ export function ConfirmReadings({
     }
   }
 
+  const check = open ? (
+    <ReadingCheck
+      submission={submission}
+      groups={groups}
+      title={title}
+      note={note}
+      texts={texts}
+      onText={(key, value) => setTexts((previous) => ({ ...previous, [key]: value }))}
+      choices={choices}
+      onChoices={(key, rows) => setChoices((previous) => ({ ...previous, [key]: rows }))}
+      textLimit={PAGE_TEXT_LIMIT}
+      fixer={(text, onFixed) => <AskAiToFix submission={submission} text={text} disabled={busy || disabled} onFixed={onFixed} />}
+      busy={busy || disabled}
+      error={error}
+      canConfirm={!empty}
+      onConfirm={() => void confirm()}
+      onClose={() => (bare ? onCancel?.() : setOpen(false))}
+    />
+  ) : null;
+  if (bare) return check;
+
   return (
     <section className="space-y-3 rounded-xl border p-3" aria-label="Xác nhận bản đọc">
       <div>
         <h4 className="font-semibold">{title}</h4>
         <p className="meta">{note}</p>
       </div>
-      <p className="flex flex-wrap items-center gap-2">
-        <span>{groups.length} ảnh cần xem</span>
-        {unclear ? <span className="pill pill-amber">{unclear} ảnh AI chưa đọc rõ</span> : null}
-      </p>
+      <p>{groups.length} ảnh cần xem</p>
       {error && !open ? <p role="alert" className="error-box">{error}</p> : null}
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" disabled={disabled} onClick={() => setOpen(true)}>
-          <ScanText aria-hidden /> Mở để kiểm tra
-        </Button>
-        <Button type="button" variant="outline" disabled={busy || disabled || empty} onClick={() => void confirm()}>
-          <CheckCheck aria-hidden /> {busy ? "Đang gửi…" : "Xác nhận và chấm"}
-        </Button>
-        {onCancel ? <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>Hủy</Button> : null}
-      </div>
-      {open ? (
-        <ReadingCheck
-          submission={submission}
-          groups={groups}
-          title={title}
-          note={note}
-          texts={texts}
-          onText={(key, value) => setTexts((previous) => ({ ...previous, [key]: value }))}
-          textLimit={PAGE_TEXT_LIMIT}
-          fixer={(text, onFixed) => <AskAiToFix submission={submission} text={text} disabled={busy || disabled} onFixed={onFixed} />}
-          busy={busy || disabled}
-          error={error}
-          canConfirm={!empty}
-          onConfirm={() => void confirm()}
-          onClose={() => setOpen(false)}
-        />
-      ) : null}
+      <Button type="button" disabled={disabled} onClick={() => setOpen(true)}>
+        <ScanText aria-hidden /> Mở để kiểm tra
+      </Button>
+      {check}
     </section>
   );
 }

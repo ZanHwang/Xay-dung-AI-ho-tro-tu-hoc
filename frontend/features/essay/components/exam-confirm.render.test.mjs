@@ -19,6 +19,7 @@ const stubs = {
   "@/hooks/use-modal-layer": { useModalLayer: () => () => {} },
   "@/features/reading/components/pdf-viewer": { PdfViewer: () => React.createElement("canvas") },
   "../services/exam-api": { examApi: {} },
+  "@/features/tutor/components/math-text": { MathText: ({ children }) => React.createElement("div", { className: "math" }, children) },
 };
 
 function load(file) {
@@ -85,40 +86,55 @@ test("same file name as exam and as answer upload stays two images", () => {
   assert.equal(groups.length, 2);
 });
 
-test("before grading the check opens full screen: one photo, tabs Bài làm / Đề, the reading and 'Nhờ AI sửa'", () => {
+test("before grading the check opens full screen: one photo, tabs Bài làm / Đề, circled answers and 'Nhờ AI sửa'", () => {
   const html = render({
     submission: submission([
-      page({ role: "exam", file: "de-va-bai.jpg", text: "Câu 1. Tính gia tốc" }),
-      page({ role: "answer", file: "de-va-bai.jpg", text: "a = 2 m/s²", reading_note: "Mép phải bị mờ." }),
+      page({ role: "exam", file: "de-va-bai.jpg", text: "Câu 18. Tính gia tốc" }),
+      page({ role: "answer", file: "de-va-bai.jpg", text: "", reading_note: "Mép phải bị mờ.",
+        choices: [{ label: "18", selected_options: ["B"] }, { label: "19", selected_options: [] }] }),
       page({ file: "bai.jpg" }),
     ]),
-    mode: "review",
+    mode: "review", bare: true,
   });
-  assert.match(html, /2 ảnh cần xem/);
   assert.match(html, /role="dialog"/);
   assert.match(html, /Ảnh 1\/2 · đã xem 1\/2/);
   assert.match(html, /role="tab" aria-selected="true"[^>]*>Bài làm/);
   assert.match(html, /role="tab" aria-selected="false"[^>]*>Đề/);
-  assert.match(html, /<textarea[^>]*>a = 2 m\/s²<\/textarea>/);
+  // the circled answers as a table: question number as printed, B pressed, 19 blank
+  assert.match(html, /aria-label="Số câu của dòng 1" value="18"/);
+  assert.match(html, /aria-pressed="true" aria-label="Câu 18: B"/);
+  assert.match(html, /aria-pressed="false" aria-label="Câu 18: A"/);
+  assert.match(html, /bỏ trống/);
+  assert.match(html, /Thêm câu/);
+  assert.match(html, /Phần viết tay \(nếu có\)/);
   assert.match(html, /AI ghi chú: Mép phải bị mờ\./);
   assert.match(html, /placeholder="Ví dụ: câu 3 tôi viết 37,5 chứ không phải 375"/);
   assert.match(html, /aria-label="Ảnh 2, chưa xem"/);
-  // the photo is fetched in the browser; on the server it says so
+  // circles only, no handwriting: it can be graded
+  assert.match(html, /<button> Xác nhận và chấm<\/button>/);
   assert.match(html, /Đang tải ảnh gốc…/);
 });
 
-test("an unread page with no text cannot be confirmed until it is written in", () => {
-  const html = render({ submission: submission([page({ readable: false, text: "" })]), mode: "review" });
+test("a reading with text shows its formulas drawn, 'Sửa' for the raw text", () => {
+  const html = render({ submission: submission([page({ role: "exam", file: "de.pdf", text: "Câu 1. $x^2 = 4$" })]), mode: "review", bare: true });
+  assert.match(html, /<div class="math">Câu 1\. \$x\^2 = 4\$<\/div>/);
+  assert.match(html, /Sửa/);
+  assert.doesNotMatch(html, /<textarea[^>]*aria-label="Bản AI đọc phần đề"/);
+});
+
+test("an unread page with no text and no circles cannot be confirmed until it is written in", () => {
+  const html = render({ submission: submission([page({ readable: false, text: "" })]), mode: "review", bare: true });
   assert.match(html, /Chưa đọc rõ/);
-  assert.match(html, /1 ảnh AI chưa đọc rõ/);
   assert.match(html, /aria-label="Ảnh 1, cần xem"/);
-  assert.doesNotMatch(html, /<button> Xác nhận và chấm<\/button>/);
+  assert.match(html, /Hãy thêm đáp án khoanh hoặc chép phần viết tay\./);
   assert.match(html, /<button disabled=""> Xác nhận và chấm<\/button>/);
 });
 
 test("the unsure card waits for a click before opening, and shows nothing when every page was read", () => {
   const html = render({ submission: submission([page({ readable: false, text: "" })]), mode: "unsure" });
   assert.match(html, /Mở để kiểm tra/);
+  assert.match(html, /1 ảnh cần xem/);
   assert.doesNotMatch(html, /role="dialog"/);
+  assert.doesNotMatch(html, /Xác nhận và chấm<\/button>/); // only inside the check
   assert.equal(render({ submission: submission([page()]), mode: "unsure" }), "");
 });

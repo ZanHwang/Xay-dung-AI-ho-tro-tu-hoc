@@ -13,7 +13,8 @@ from app.utils.background import spawn
 from app.models import User
 from app.models.exam import ExamFile, ExamSubmission
 from app.schemas.exam import (
-    AnalysisOut, ConfirmPagesIn, FileOut, FixReadingIn, FixReadingOut, PageReading, SubmissionOut, SubmissionSummary,
+    AnalysisOut, ConfirmPagesIn, FileOut, FixReadingIn, FixReadingOut, ObservedChoice, PageReading, SubmissionOut,
+    SubmissionSummary,
 )
 from app.models.exam_key_cache import ExamKeyCache
 from app.services.exam_mistakes import known_topics, mistakes_summary, paper_mistakes, save_mistakes, tag_mistakes
@@ -54,6 +55,20 @@ def grading_analysis(attempts: int = 1, pages: list[PageReading] | None = None) 
     return AnalysisOut(
         state="grading", reason=GRADING_NOTE, started_at=datetime.utcnow(), attempts=attempts, pages=pages or [],
     ).model_dump_json()
+
+
+def checked_choices(read: list[ObservedChoice], checked: list[ObservedChoice]) -> list[ObservedChoice]:
+    """The circled answers as the learner checked them. A row left with no
+    option is a blank answer (dropped, as the AI leaves blanks out); a row the
+    learner did not change keeps what the AI read beside the mark."""
+    before = {(item.label, tuple(sorted(item.selected_options))): item for item in read}
+    kept = []
+    for item in checked:
+        if not item.selected_options:
+            continue
+        same = before.get((item.label, tuple(sorted(item.selected_options))))
+        kept.append(same.model_copy() if same else ObservedChoice(label=item.label, selected_options=item.selected_options))
+    return kept
 
 
 def shown_analysis(row: ExamSubmission) -> AnalysisOut:
@@ -421,6 +436,10 @@ class ExamService:
                 page = next((p for p in readings if (p.role, p.file, p.page) == (change.role, change.file, change.page)), None)
                 if page is None:
                     raise HTTPException(422, f"Không có trang {change.page} của {change.file} trong bài này.")
+                if change.choices is not None and page.role == "answer":
+                    page.choices = checked_choices(page.choices, change.choices)
+                if not change.text.strip() and not (page.role == "answer" and page.choices):
+                    raise HTTPException(422, f"Trang {change.page} của {change.file} chưa có nội dung. Hãy chép lại trang này.")
                 page.text, page.readable, page.confirmed = change.text.strip(), True, True
                 page.disputes, page.reading_note = [], ""
             effect = self.db.execute(

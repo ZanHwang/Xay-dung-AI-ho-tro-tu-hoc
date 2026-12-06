@@ -129,7 +129,11 @@ class PageConfirm(BaseModel):
     role: FileRole
     file: str = Field(min_length=1, max_length=255)
     page: int = Field(ge=1, le=100)
-    text: str = Field(min_length=1, max_length=18000)
+    # May be empty on an answer page where the learner only circled options.
+    text: str = Field(default="", max_length=18000)
+    # The circled answers as the learner checked them (answer pages); None
+    # keeps the AI's.
+    choices: list[ObservedChoice] | None = Field(default=None, max_length=50)
 
 
 class ConfirmPagesIn(BaseModel):

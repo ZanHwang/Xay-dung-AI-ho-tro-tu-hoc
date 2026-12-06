@@ -9,8 +9,11 @@ import type { MarkdownContentProps } from "./markdown-renderer";
 const MarkdownRenderer = lazy(() => import("./markdown-renderer"));
 
 export function MarkdownContent(props: MarkdownContentProps) {
+  const fallback = props.inline
+    ? <span className={props.className}>{props.children}</span>
+    : <div className={props.className} style={{ whiteSpace: "pre-wrap" }}>{props.children}</div>;
   return (
-    <Suspense fallback={<div className={props.className} style={{ whiteSpace: "pre-wrap" }}>{props.children}</div>}>
+    <Suspense fallback={fallback}>
       <MarkdownRenderer {...props} />
     </Suspense>
   );

@@ -83,6 +83,19 @@ Neon / lập chỉ mục lại Qdrant / deploy → hỏi owner ngay trước khi
       thử bằng tài khoản thật tải file, Hỏi AI, Đọc.
 - [ ] G1 viết tay (owner quyết số bài), rồi M1–M8, M15, M13, M9, M16, M17; Claude gom bảng/biểu đồ cho từng mục 4.x.
 
+## S. Chấm bài đợt 2 (owner duyệt 06/12/2026; giao diện duyệt theo `D:\WORKSPACE\do an\mau-giao-dien-cham-bai.html`)
+- [x] S1 Máy chủ: trang chỉ có dấu khoanh = đọc được (`usable`); AI ghi đúng số câu in; EXAM_OCR_VERSION 2; xác nhận nhận
+      `choices` (`checked_choices`), chữ được trống nếu có dấu khoanh; `tests/test_exam_circled.py` 6
+- [x] S2 Tab Bài làm: bảng đáp án khoanh `CircledTable` + "Phần viết tay (nếu có)"; ảnh chỉ có dấu khoanh không bị ⚠
+- [x] S3 `personal-exams.tsx` viết lại: Nộp bài mới (2 ô, ô tải theo cách chọn, "+ Thêm đáp án chính thức"), Bài đã nộp
+      (dòng có trạng thái + nút; điểm chỉ khi đã chấm), kết quả màn riêng "← Bài đã nộp"; màn kiểm tra tự mở khi AI đọc xong
+- [x] S4 KaTeX gộp về 0.16.47 (bản rehype-katex dùng) + mhchem; `features/tutor/services/math-text.ts` (+ test 6);
+      `MathText` cho bản đọc (Sửa/Xem); quiz vẽ công thức; MATH_RULE + lời dặn đọc bài thi (lời dặn tạo quiz giữ nguyên:
+      LaTeX trong JSON dễ hỏng "\f"); 33 mẫu (formula-probe) đều vẽ đúng
+- [~] S5 (06/12) pytest 603 + 1 bỏ qua, unit 77, tsc, eslint 0 lỗi, build; bản đóng gói 19 bộ bấm thử 0 lỗi (confirm 35,
+      onpaper 29, grading 17 viết lại theo trang mới; 7 tệp bộ thử bị Windows dọn khỏi Temp → dựng lại từ lịch sử phiên,
+      home/layer chỉnh cho khớp dữ liệu mẫu). [ ] Commit, push, deploy — hỏi owner
+
 ## R. Màn kiểm tra bản đọc kiểu màn Đọc (owner duyệt 06/12/2026; chỉ frontend, máy chủ vẫn đọc 2 lượt)
 Owner: phải kiểm quá nhiều — ảnh "Làm trên đề" hiện 2 lần. Chọn: toàn màn hình từng ảnh; mỗi ảnh 1 lần, tab Đề / Bài làm.
 - [x] R1 `groupByImage` trong `features/essay/components/reading-check.tsx` + test (Làm trên đề 2 lượt → 1 ảnh, bài làm trước)
@@ -92,7 +105,8 @@ Owner: phải kiểm quá nhiều — ảnh "Làm trên đề" hiện 2 lần. C
 - [x] R4 (06/12) unit 70 (render test viết lại 6), tsc, eslint 0 lỗi, build; bản đóng gói: confirm 37/37 (viết lại),
       onpaper 16/16 (thêm phần 2 ảnh Làm trên đề), grading + actions bỏ bước "Gõ trực tiếp" (trang đã bỏ ở `f6568a5`),
       cả 19 bộ 0 lỗi (15 bộ khác chạy trên bản build trước khi đổi nhãn nút trên điện thoại)
-- [ ] R5 Commit (ZanHwang), push, deploy frontend — hỏi owner ngay trước
+- [x] R5 (06/12 11:14) commit `0426d87`, push; frontend `413b7e3f` (/, /login, /workspace 200; "Mở để kiểm tra" có trong
+      code trên web). [ ] Owner thử thật một bài "Làm ngay trên đề".
 
 ## H. Ổn định trước khi đo (owner duyệt 04/12/2026; chấm bài tạm hoãn; S1 giới hạn lượt AI: không làm, ghi ở PROJECT-OVERVIEW mục 6)
 - [x] H1 S5 Xáo đáp án quiz: quy tắc "giữ thứ tự" bắt nhầm biến a, b, c, A, D trong công thức (M13: 17/48 câu không

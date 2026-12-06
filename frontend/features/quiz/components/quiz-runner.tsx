@@ -8,6 +8,7 @@ import type { QuizController } from "../hooks/use-quizzes";
 import { quizApi } from "../services/quiz-api";
 import { gradeQuiz } from "../services/quiz-engine";
 import { TopicLearnDialog } from "@/features/path/components/topic-learn-dialog";
+import { MarkdownContent } from "@/features/tutor/components/markdown-content";
 
 /** Past attempts shown before "Xem tất cả". */
 const VISIBLE_ATTEMPTS = 6;
@@ -281,7 +282,7 @@ export function QuizRunner({ quiz, quizzes, initialAttemptId, onSwitchQuiz, onTa
                   <span className="pill pill-green">Đã đúng, ôn lại cho nhớ lâu</span>
                 ) : null}
               </legend>
-              <p className="q-text">{question.prompt}</p>
+              <p className="q-text"><MarkdownContent inline>{question.prompt}</MarkdownContent></p>
               {question.options.map((option, optionIndex) => {
                 const chosen = draft.answers[question.id] === optionIndex;
                 return (
@@ -295,7 +296,7 @@ export function QuizRunner({ quiz, quizzes, initialAttemptId, onSwitchQuiz, onTa
                       style={{ accentColor: "var(--accent)", marginTop: 6 }}
                     />
                     <span className="key">{String.fromCharCode(65 + optionIndex)}</span>
-                    <span className="grow">{option}</span>
+                    <span className="grow"><MarkdownContent inline>{option}</MarkdownContent></span>
                   </label>
                 );
               })}
@@ -331,7 +332,7 @@ export function QuizRunner({ quiz, quizzes, initialAttemptId, onSwitchQuiz, onTa
                 <span className="q-num">Câu {index + 1}</span>
                 <span className={item.correct ? "pill pill-green" : "pill pill-red"}>{item.correct ? "Đúng" : "Sai"}</span>
               </div>
-              <h3 className="q-text">{item.question.prompt}</h3>
+              <h3 className="q-text"><MarkdownContent inline>{item.question.prompt}</MarkdownContent></h3>
               <ul className="answers">
                 {item.question.options.map((option, optionIndex) => {
                   const right = optionIndex === item.question.correctIndex;
@@ -339,7 +340,7 @@ export function QuizRunner({ quiz, quizzes, initialAttemptId, onSwitchQuiz, onTa
                   return (
                     <li key={optionIndex} className={right ? "answer right" : picked ? "answer wrong" : "answer"}>
                       <span className="key">{String.fromCharCode(65 + optionIndex)}</span>
-                      <span className="grow">{option}</span>
+                      <span className="grow"><MarkdownContent inline>{option}</MarkdownContent></span>
                       {right ? <span className="answer-note">{picked ? "Bạn chọn đúng" : "Đáp án đúng"}</span>
                         : picked ? <span className="answer-note">Bạn chọn</span> : null}
                     </li>
@@ -347,7 +348,7 @@ export function QuizRunner({ quiz, quizzes, initialAttemptId, onSwitchQuiz, onTa
                 })}
               </ul>
               {item.selected === undefined ? <p className="err">Bạn chưa trả lời câu này.</p> : null}
-              {item.question.explanation ? <p className="quote">{item.question.explanation}</p> : null}
+              {item.question.explanation ? <p className="quote"><MarkdownContent inline>{item.question.explanation}</MarkdownContent></p> : null}
               {!item.correct && item.question.backendTopic && quiz.documentId ? (
                 <Button variant="outline" size="sm" className="mt-1" onClick={() => setReviewTopic(item.question.backendTopic ?? null)}>
                   Xem lại kiến thức
