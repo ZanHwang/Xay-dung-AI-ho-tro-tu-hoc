@@ -9,24 +9,31 @@ import { MarkdownContent } from "@/features/tutor/components/markdown-content";
 import { downloadDocumentPage } from "@/features/subjects/services/document-api";
 import { useModalLayer } from "@/hooks/use-modal-layer";
 
+/** Pages shown when the lesson opens, and added by each "Xem thêm". */
+const PAGES_PER_STEP = 6;
+
 /**
- * RAG returns excerpts ordered by relevance to the topic (vector similarity),
- * not by page - and overlapping chunks can report the same page twice. Fine
- * for feeding the AI summary, but confusing once shown as stacked slide
- * images (jumps around, can repeat a page) - reorder by page ascending and
- * drop repeats just for display. Excerpts with no page are dropped too: with
- * no slide image to show they were just a bare filename row (the backend
- * stops storing them for new lessons, but lessons cached earlier still have
- * them).
+ * RAG returns excerpts ordered by relevance to the topic, up to 30 of them: a
+ * broad topic reaches half of the document. So the most relevant pages are
+ * shown first, a step at a time. Inside a step they are ordered by page (by
+ * relevance the slides jump around); a later step goes below the earlier ones,
+ * so what is being read does not move. Overlapping chunks can report the same
+ * page twice: shown once. Excerpts with no page are dropped too: with no slide
+ * image to show they were just a bare filename row (the backend stops storing
+ * them for new lessons, but lessons cached earlier still have them).
  */
-function orderExcerptsForDisplay(excerpts: TopicExcerpt[]): TopicExcerpt[] {
+function excerptSteps(excerpts: TopicExcerpt[]): TopicExcerpt[][] {
   const seenPages = new Set<string>();
   const unique = excerpts.filter((e) => {
     if (!e.page || seenPages.has(e.page)) return false;
     seenPages.add(e.page);
     return true;
   });
-  return unique.sort((a, b) => Number(a.page) - Number(b.page));
+  const steps: TopicExcerpt[][] = [];
+  for (let i = 0; i < unique.length; i += PAGES_PER_STEP) {
+    steps.push(unique.slice(i, i + PAGES_PER_STEP).sort((a, b) => Number(a.page) - Number(b.page)));
+  }
+  return steps;
 }
 
 // Loads the auth-protected page-image endpoint (bearer header, so a plain
@@ -52,7 +59,9 @@ function ExcerptPage({ documentId, page }: { documentId: string; page: string })
     };
   }, [documentId, page]);
   if (!url) return null;
-  return <img src={url} alt={`Trang ${page}`} loading="lazy" />;
+  // Not lazy: the picture is already downloaded, and drawing it only once it is
+  // scrolled to pushed "Xem thêm" away from under the pointer.
+  return <img src={url} alt={`Trang ${page}`} />;
 }
 
 function Excerpt({ excerpt, documentId }: { excerpt: TopicExcerpt; documentId: string }) {
@@ -113,6 +122,7 @@ export function TopicLearnDialog({
   const [lesson, setLesson] = useState<TopicLesson | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [shownSteps, setShownSteps] = useState(1);
 
   const [chat, setChat] = useState<TopicChatMessage[]>([]);
   const [question, setQuestion] = useState("");
@@ -126,6 +136,7 @@ export function TopicLearnDialog({
     let cancelled = false;
     setLoading(true);
     setError("");
+    setShownSteps(1);
     setChat([]);
     pathApi.getLesson(subjectId, documentId, topic)
       .then((data) => {
@@ -188,7 +199,9 @@ export function TopicLearnDialog({
 
   if (!open) return null;
 
-  const displayExcerpts = lesson ? orderExcerptsForDisplay(lesson.excerpts) : [];
+  const steps = lesson ? excerptSteps(lesson.excerpts) : [];
+  const displayExcerpts = steps.slice(0, shownSteps).flat();
+  const hiddenPages = steps.slice(shownSteps).flat().length;
 
   return (
     <div className="overlay" ref={layerRef} tabIndex={-1}>
@@ -221,10 +234,15 @@ export function TopicLearnDialog({
                 <section>
                   <h3 className="block-title">Trích đoạn gốc trong tài liệu</h3>
                   <div className="excerpts">
-                    {displayExcerpts.map((excerpt, index) => (
-                      <Excerpt key={index} excerpt={excerpt} documentId={documentId as string} />
+                    {displayExcerpts.map((excerpt) => (
+                      <Excerpt key={excerpt.page} excerpt={excerpt} documentId={documentId as string} />
                     ))}
                   </div>
+                  {hiddenPages > 0 ? (
+                    <Button variant="outline" className="mt-4" onClick={() => setShownSteps((n) => n + 1)}>
+                      Xem thêm trang liên quan (còn {hiddenPages})
+                    </Button>
+                  ) : null}
                 </section>
               ) : null}
 

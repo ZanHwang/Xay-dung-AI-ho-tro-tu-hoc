@@ -193,5 +193,13 @@ Owner: phải kiểm quá nhiều — ảnh "Làm trên đề" hiện 2 lần. C
 
 ### T — Bỏ thẻ "Chủ đề nên ôn" khỏi Hôm nay (owner duyệt 06/12/2026)
 - [x] T1 bỏ thẻ ở `dashboard-page.tsx`, xóa `weak-topics-card.tsx`  - [x] T2 bộ bấm thử `mistakes`: Hôm nay không có thẻ kể cả khi có lỗi
-- [x] T3 tsc, eslint 0 lỗi, unit 70/70, build; bộ mistakes, home, layer 0 lỗi  - [x] T4 tài liệu  - [ ] T5 commit, push, deploy frontend (hỏi trước)
+- [x] T3 tsc, eslint 0 lỗi, unit 70/70, build; bộ mistakes, home, layer 0 lỗi  - [x] T4 tài liệu  - [x] T5 commit 08d24c9, push, frontend 033fe29c (06/12)
 - [x] Xóa dữ liệu thử "[Dữ liệu thử]" trên tài khoản owner (06/12: 6 bài, 19 lỗi; kiểm lại còn 0)
+
+### U — Màn Học (Lộ trình) hiện ít slide hơn (owner duyệt 15/12/2026)
+Lý do: chủ đề rộng lấy tới 30 đoạn (ngưỡng 0,3) → 25/52 trang hiện cùng lúc. Chỉ sửa giao diện: đoạn đã lưu theo độ liên quan
+nên bài học cũ cũng gọn lại; không đổi ngưỡng tìm kiếm (dùng chung Hỏi AI, màn Đọc, số liệu đã đo).
+- [x] U1 `topic-learn-dialog.tsx`: 6 trang liên quan nhất, nút "Xem thêm trang liên quan (còn N)" thêm 6 trang mỗi lần, nối xuống dưới; bỏ `loading="lazy"` (ảnh đã tải rồi, vẽ muộn làm nút nhảy khỏi màn hình)
+- [x] U2 bộ bấm thử `path`: thêm 7 kiểm tra (số trang, số ảnh tải, xem thêm, mở lại)
+- [x] U3 tsc, eslint 0 lỗi, unit 70/70, build; bộ path 20, layer 36, home 40, a 109: 0 lỗi  - [x] U4 tài liệu  - [ ] U5 commit, push, deploy frontend (hỏi trước)
+- Chưa làm: ảnh trang tải lỗi vẫn để trống (chưa có báo lỗi / thử lại)
