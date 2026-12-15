@@ -111,7 +111,7 @@ def test_an_ai_key_with_several_answers_where_one_is_asked_holds_that_question_o
     keys = asyncio.run(exam_grading.build_keys(analysis, held))
     assert list(keys) == ["I.2"]
     assert set(held) == {"I.1", "I.3"}
-    assert "nhiều phương án cùng đúng" in held["I.1"] and "chưa thống nhất" in held["I.3"]
+    assert "nhiều phương án cùng đúng (A và C)" in held["I.1"] and "chưa thống nhất" in held["I.3"]
 
 
 def test_history_says_how_many_questions_are_right_not_a_score(exam_db, monkeypatch):

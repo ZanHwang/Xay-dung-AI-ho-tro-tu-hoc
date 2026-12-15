@@ -218,4 +218,4 @@ Lý do: bài Hóa 35 câu app đọc đúng 12–13 dấu khoanh; gpt-6.2-sol nh
       - bo-3: sol 32/40 câu chấm được, Phần I khớp 13/14 câu đã chấm (câu 14 người chấm nhầm)
       - Sau lượt đo này mới sửa: SymPy giữ oan câu làm tròn / "mệnh đề nào sai"; giải theo nhóm 20 câu và hỏi lại câu sót → CHƯA đo lại bằng AI thật
       - Thêm ngoài dự kiến: lấy câu hỏi thẳng từ bản đọc, bỏ lượt gọi AI tách câu (gpt-4o đổi số câu, chép sai phương án)
-- [ ] V8 Báo kết quả, hỏi owner trước khi commit/deploy
+- [x] V8 Owner duyệt; commit 9723007, push, Render đã chạy bản mới, frontend f04220ef (15/12)

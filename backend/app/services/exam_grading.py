@@ -256,11 +256,13 @@ def option_text_matches(choice: ObservedChoice, question: Question) -> bool:
     )
 
 
-def multiple_correct_options(question: Question, *keys: GradingKey) -> bool:
+def multiple_correct_options(question: Question, *keys: GradingKey) -> list[str]:
+    """The options found right together where only one is asked; [] when there is no such clash."""
     if question.allows_multiple_options:
-        return False
-    if any(len(set(key.correct_options)) > 1 for key in keys):
-        return True
+        return []
+    for key in keys:
+        if len(set(key.correct_options)) > 1:
+            return sorted(set(key.correct_options))
     # Check a simple integer interval directly, since an AI can stop at the first match.
     bounds = re.fullmatch(
         r"(?:(?:bài|câu) [0-9]+[.:] )?(?:tìm )?số có (?:hai|2) chữ số "
@@ -268,14 +270,20 @@ def multiple_correct_options(question: Question, *keys: GradingKey) -> bool:
         normalized_option(question.prompt).rstrip("?"),
     )
     if bounds is None:
-        return False
+        return []
     first_is_lower = bounds[1] == "lớn"
     if first_is_lower == (bounds[3] == "lớn"):
-        return False
+        return []
     first, second = int(bounds[2]), int(bounds[4])
     lower, upper = (first, second) if first_is_lower else (second, first)
-    values = [normalized_option(option) for option in question.options.values()]
-    return sum(1 for value in values if re.fullmatch(r"[1-9][0-9]", value) and lower < int(value) < upper) > 1
+    values = {label: normalized_option(option) for label, option in question.options.items()}
+    fitting = [label for label, value in values.items() if re.fullmatch(r"[1-9][0-9]", value) and lower < int(value) < upper]
+    return sorted(fitting) if len(fitting) > 1 else []
+
+
+def listed(labels: list[str]) -> str:
+    """"A và C", "A, B và D"."""
+    return " và ".join([", ".join(labels[:-1]), labels[-1]])
 
 
 def age_difference_key(question: Question) -> GradingKey | None:
@@ -1358,10 +1366,10 @@ không chắc, complete=false. Trả JSON {"complete":true,"choices":[
         if source == "ai":
             if question.options:
                 key = key.model_copy(update={"rubric": []})
-                if multiple_correct_options(question, key):
+                if several := multiple_correct_options(question, key):
                     held[question_id] = (
-                        f"Câu {question.id}: AI thấy nhiều phương án cùng đúng trong khi câu chỉ chọn một, có thể "
-                        "đề được đọc chưa đúng. Hãy xem lại bản đọc đề của câu này rồi chấm lại."
+                        f"Câu {question.id}: AI thấy nhiều phương án cùng đúng ({listed(several)}) trong khi câu chỉ "
+                        "chọn một. Hãy xem lại đề và các phương án này."
                     )
                     continue
             else:
@@ -1519,8 +1527,8 @@ Trả JSON {"keys":[{"id":"1","correct_options":["A"],"solution":"Giải thích 
         key, check = first_keys.get(question_id), second_keys.get(question_id)
         if not reason and (key is None or check is None):
             reason = "Chưa xác minh được đáp án từ các dữ kiện trên đề."
-        if not reason and multiple_correct_options(question, key, check):
-            reason = "Đề có nhiều phương án phù hợp trong khi câu chỉ yêu cầu một đáp án."
+        if not reason and (several := multiple_correct_options(question, key, check)):
+            reason = f"Đề có nhiều phương án phù hợp ({listed(several)}) trong khi câu chỉ yêu cầu một đáp án."
         if not reason and set(key.correct_options) != set(check.correct_options):
             reason = "Hai lượt kiểm tra chưa thống nhất về đáp án. Hãy đối chiếu lại đề."
         if not reason:
