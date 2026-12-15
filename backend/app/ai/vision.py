@@ -12,6 +12,7 @@ so an unavailable AI provider is not reported as an unreadable student file.
 import asyncio
 import base64
 import contextvars
+import re
 import unicodedata
 from typing import Optional
 
@@ -76,6 +77,8 @@ CAPTION_PROMPT_VERSION = 1
 # timeouts. Not 401 or insufficient_quota (see errors.account_error).
 _RETRYABLE_STATUS = {408, 409, 429, 500, 502, 503, 504}
 _ATTEMPTS = 3
+# A dense exam photo took up to 30 s with gpt-6.2-sol (15/12/2026).
+_TIMEOUT_SECONDS = 120.0
 _BACKOFF_CAP_SECONDS = 10.0
 
 INSPECT_PROMPT = (
@@ -142,6 +145,12 @@ def _wait_seconds(attempt: int, response: Optional[httpx.Response]) -> float:
     return min(2.0 ** attempt, _BACKOFF_CAP_SECONDS)
 
 
+def full_detail(model: str) -> str:
+    """The image detail that keeps the most: "original" where the model takes
+    it (gpt-5.4 and later), else "high" (the API shrinks to ~768 px)."""
+    return "original" if re.match(r"gpt-(?:5\.[4-9]|[6-9])", model) else "high"
+
+
 async def _call(
     prompt: str,
     image: Optional[bytes] = None,
@@ -168,6 +177,7 @@ async def _call(
         if raise_account_errors:
             raise AIAccountError("Chưa cấu hình khóa AI (OPENAI_API_KEY).")
         return None
+    model = model or settings.vision_model
     content = []
     if image:
         content.append(
@@ -175,12 +185,11 @@ async def _call(
                 "type": "image_url",
                 "image_url": {
                     "url": f"data:{image_mime};base64,{base64.b64encode(image).decode()}",
-                    **({"detail": "high"} if structured else {"detail": detail} if detail else {}),
+                    **({"detail": full_detail(model)} if structured else {"detail": detail} if detail else {}),
                 },
             }
         )
     content.append({"type": "text", "text": prompt})
-    model = model or settings.vision_model
     payload = {
         "model": model,
         "messages": [{"role": "user", "content": content}],
@@ -204,7 +213,7 @@ async def _call(
     for attempt in range(1, _ATTEMPTS + 1):
         response: Optional[httpx.Response] = None
         try:
-            response = await client.post(OPENAI_CHAT_URL, headers=headers, json=payload, timeout=90.0)
+            response = await client.post(OPENAI_CHAT_URL, headers=headers, json=payload, timeout=_TIMEOUT_SECONDS)
         except httpx.RequestError:
             pass  # timeout / connection reset: retried below
         if response is not None:

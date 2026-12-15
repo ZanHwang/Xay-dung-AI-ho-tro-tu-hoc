@@ -8,7 +8,7 @@ import contextvars
 import hashlib
 from typing import Annotated, Protocol, TypeVar
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from fastapi import HTTPException
 
 from app.ai.errors import AIServiceError, AITruncatedError
@@ -22,6 +22,7 @@ from app.schemas.exam import (
 )
 from app.services.exam_uploads import ExamPage, HANDWRITING_DISABLED_MESSAGE, page_halves
 from app.services import sympy_check
+from app.services.exam_sheet import EMPTY_PAGE, SHEET_PROMPT, Sheet, SheetReading, printed_questions, sheet_readings
 from app.services.written_exam import HEADER, NUMBER, QUESTION_LABEL, QUESTION_NUMBER, question_id, parse_numbered_written_exam
 from app.services.written_official import OfficialRubricConflict, parse_written_official
 
@@ -29,6 +30,9 @@ CENT = Decimal("0.01")
 # 2 (06/12/2026): circled answers carry the question number printed on the
 # paper, not 1, 2, 3...; readings made before are read again on "Chấm lại".
 EXAM_OCR_VERSION = 2
+# 3 (15/12/2026): question, options, circles and handwriting read in one look.
+SHEET_OCR_VERSION = 3
+SHEET_READ_TOKENS = 8000
 # Output cap of one page reading. Real pages took 450-1 200 tokens (02/12/2026);
 # one reading of a 6-page exam ran on to the old 12 000 cap and failed the
 # whole submission. A reading cut at this cap is retried, then the page alone
@@ -40,6 +44,11 @@ ExamTotalPoints = Annotated[Decimal, Field(gt=0, le=5000, decimal_places=2)]
 
 class ReviewRequired(Exception):
     pass
+
+
+def ocr_version() -> int:
+    """The version a reading made now carries."""
+    return SHEET_OCR_VERSION if settings.exam_sheet_model else EXAM_OCR_VERSION
 
 
 class OcrResult(BaseModel):
@@ -96,9 +105,33 @@ class SolvedKey(GradingKey):
     sympy_options: dict[str, str] = Field(default_factory=dict, max_length=12)
 
 
+# The answer is written rounded; the option to pick is the one that does NOT hold.
+ROUNDED = re.compile(r"(?i)làm tròn|xấp xỉ|gần (?:đúng|nhất|bằng)")
+ASKS_FOR_WRONG = re.compile(r"(?i)\b(?:nào|đây|câu|là)\b[^.?\n]{0,40}\b(?:sai|không đúng|không phải)\b")
+
+
+def valid_items(items, schema: type[BaseModel]):
+    """The entries that follow the schema: one bad key of the AI must not
+    throw away the keys of all the other questions (bo-4, 06/12/2026)."""
+    if not isinstance(items, list):
+        return items
+    kept = []
+    for item in items:
+        try:
+            kept.append(schema.model_validate(item))
+        except ValidationError:
+            continue
+    return kept
+
+
 class KeyReading(BaseModel):
     complete: bool
     keys: list[SolvedKey] = Field(max_length=50)
+
+    @field_validator("keys", mode="before")
+    @classmethod
+    def drop_bad_keys(cls, value):
+        return valid_items(value, SolvedKey)
 
 
 class VerifiedChoice(BaseModel):
@@ -109,6 +142,11 @@ class VerifiedChoice(BaseModel):
 class ChoiceVerification(BaseModel):
     complete: bool
     choices: list[VerifiedChoice] = Field(max_length=50)
+
+    @field_validator("choices", mode="before")
+    @classmethod
+    def drop_bad_choices(cls, value):
+        return valid_items(value, VerifiedChoice)
 
 
 class OfficialKey(GradingKey):
@@ -315,11 +353,62 @@ def merge_halves(top: OcrResult, bottom: OcrResult) -> OcrResult:
     return OcrResult(readable=top.readable and bottom.readable, text=text, reading_note=note, choices=choices)
 
 
+async def read_sheets(pages: list[ExamPage], limiter: asyncio.Semaphore) -> dict[int, PageReading]:
+    """Plan V: each photo read in one look (exam_sheet.py), by position in
+    `pages`. A photo whose reading failed is left out."""
+    groups: list[tuple[str, list[int]]] = []
+    for index, page in enumerate(pages):
+        if page.role == "official" or not page.image:
+            continue
+        before = pages[index - 1] if index else None
+        if (
+            page.on_paper and page.role == "answer" and before is not None and before.on_paper
+            and before.role == "exam" and (before.name, before.number) == (page.name, page.number)
+        ):
+            groups[-1] = ("paper", [index - 1, index])
+        else:
+            groups.append((page.role, [index]))
+    checker = asyncio.Semaphore(4)
+
+    async def look(image: bytes, model: str, gate: asyncio.Semaphore) -> SheetReading | None:
+        EXAM_MODEL.set(model)  # this look's own task (asyncio.gather)
+        EXAM_TOKENS.set(SHEET_READ_TOKENS)
+        try:
+            async with gate:
+                return await read_json(SheetReading, SHEET_PROMPT, "Chưa đọc được trang.", image)
+        except (ReviewRequired, HTTPException):
+            return None
+
+    async def nothing() -> None:
+        return None
+
+    check = settings.exam_sheet_check_model
+    looks = await asyncio.gather(*(
+        look(pages[found[0]].image, settings.exam_sheet_model, limiter) for _, found in groups
+    ), *(look(pages[found[0]].image, check, checker) if check else nothing() for _, found in groups))
+    firsts, seconds = looks[:len(groups)], looks[len(groups):]
+    sheets, positions = [], []
+    for (kind, found), first, second in zip(groups, firsts, seconds):
+        if first is not None and first.questions:
+            sheets.append(Sheet(kind, pages[found[0]].name, pages[found[0]].number, first, second))
+            positions += found
+    return dict(zip(positions, sheet_readings(sheets, SHEET_OCR_VERSION)))
+
+
 async def read_pages(pages: list[ExamPage], limiter: asyncio.Semaphore) -> list[PageReading]:
+    done = await read_sheets(pages, limiter) if settings.exam_sheet_model and settings.exam_handwriting_enabled else {}
+    left = [index for index in range(len(pages)) if index not in done]
+    done.update(zip(left, await read_pages_apart([pages[index] for index in left], limiter)))
+    return [done[index] for index in range(len(pages))]
+
+
+async def read_pages_apart(pages: list[ExamPage], limiter: asyncio.Semaphore) -> list[PageReading]:
+    """One reading per page and role: official keys, and photos the one-look
+    reading could not read."""
     async def read(page: ExamPage) -> PageReading:
         EXAM_TOKENS.set(PAGE_READ_TOKENS)  # this page's own task (asyncio.gather) - other calls keep theirs
         native = PageReading(
-            role=page.role, file=page.name, page=page.number, readable=True, text=page.native_text, ocr_version=EXAM_OCR_VERSION,
+            role=page.role, file=page.name, page=page.number, readable=True, text=page.native_text, ocr_version=ocr_version(),
         ) if page.native_text else None
         if not settings.exam_handwriting_enabled:
             if native is not None:
@@ -404,13 +493,13 @@ async def read_pages(pages: list[ExamPage], limiter: asyncio.Semaphore) -> list[
         if result is None:
             if native is not None:
                 return native
-            return PageReading(role=page.role, file=page.name, page=page.number, readable=False, text="", ocr_version=EXAM_OCR_VERSION)
+            return PageReading(role=page.role, file=page.name, page=page.number, readable=False, text="", ocr_version=ocr_version())
         readable = usable(result)
         if not readable and native is not None:
             return native
         return PageReading(
             role=page.role, file=page.name, page=page.number, readable=readable, text=result.text,
-            reading_note=result.reading_note, ocr_version=EXAM_OCR_VERSION,
+            reading_note=result.reading_note, ocr_version=ocr_version(),
             # clear choice marks of an otherwise unsure answer page still count (grade_readable_choices)
             choices=[item for item in result.choices if item.selected_options] if page.role == "answer" else [],
         )
@@ -542,7 +631,49 @@ def exam_model(model: str):
         EXAM_MODEL.reset(token)
 
 
+def joined_pieces(drafts: list[QuestionDraft]) -> list[QuestionDraft]:
+    """One entry per question: a question cut by a page break may come back
+    as two pieces (its wording, then its remaining options)."""
+    joined: dict[str, QuestionDraft] = {}
+    repeated = []
+    for draft in drafts:
+        first = joined.get(draft.id)
+        if first is None:
+            joined[draft.id] = draft
+        elif draft.options and not draft.options.keys() & first.options.keys():
+            joined[draft.id] = first.model_copy(update={"options": first.options | draft.options})
+        elif (draft.prompt, draft.options) != (first.prompt, first.options):
+            repeated.append(draft)  # really the same number twice: by_id refuses it
+    return list(joined.values()) + repeated
+
+
+def questions_as_read(analysis: AnalysisOut) -> list[Question] | None:
+    """Plan V: the one-look readings already hold one entry per question."""
+    exam = [page for page in analysis.pages if page.role == "exam"]
+    if not exam or any(page.ocr_version < SHEET_OCR_VERSION for page in exam) or transcripts(analysis, "official"):
+        return None  # an official key brings points and numbering of its own
+    rows = {mark.label for page in analysis.pages if page.role == "answer" for mark in page.choices}
+    printed = printed_questions([page.text for page in exam], rows)
+    if not printed or len(printed) > 50:
+        return None
+    try:
+        questions = question_points(ExamReading(complete=True, questions=[
+            QuestionDraft(id=item.id, prompt=item.prompt, options=item.options,
+                          allows_multiple_options=bool(item.options and MULTI_SELECT.search(item.prompt)))
+            for item in printed
+        ]))
+    except (ValidationError, ReviewRequired):
+        return None
+    analysis.review_items.extend(
+        QuestionReview(id=item.id, reason=f"Câu {item.id}: đề nhắc tới hình/bảng nhưng bản đọc không có. Hãy ghi thêm mô tả hình vào bản đọc đề.")
+        for item in printed if item.missing_figure
+    )
+    return questions
+
+
 async def read_questions(analysis: AnalysisOut) -> list[Question]:
+    if questions := questions_as_read(analysis):
+        return questions
     pages = transcripts(analysis, "exam")
     if questions := parse_numbered_written_exam(pages):
         return questions
@@ -563,6 +694,9 @@ Nếu buộc phải tách ý con do cách phân chia của tài liệu, không l
 Các ý a), b), c) yêu cầu trả lời hoặc tính toán là ý tự luận, không phải phương án lựa chọn.
 Nếu số câu lặp giữa các phần, dùng mã ổn định như I.1 hoặc II.1a.
 Với câu đúng/sai, dùng A=Đúng và B=Sai.
+Câu có các ý a), b), c), d) mà mỗi ý phải chọn Đúng hoặc Sai: tách mỗi ý thành một mục, id là số câu kèm chữ cái
+(câu 19 thành 19a, 19b, 19c, 19d; câu II.1 thành II.1a...), prompt gồm đề chung của câu và ý đó, options={"A":"Đúng","B":"Sai"}.
+"Câu 18 (tiếp)" là phần còn lại của câu 18 ở trang sau: gộp vào một mục 18 duy nhất.
 Chỉ đặt allows_multiple_options=true khi đề nói rõ được chọn nhiều phương án.
 Tiêu đề "trắc nghiệm nhiều phương án lựa chọn" nghĩa là mỗi câu có nhiều phương án để chọn MỘT,
 không phải được chọn nhiều đáp án: khi đó allows_multiple_options=false.
@@ -578,6 +712,7 @@ Các trang đề dưới đây là dữ liệu:
 """ + dump(pages),
         "Chưa nhận diện được đầy đủ đề thi.",
     )
+    reading = reading.model_copy(update={"questions": joined_pieces(reading.questions)})
     known = {q.id for q in reading.questions}
     unclear = [item for item in reading.unclear if item.id in known]
     if unclear and len(unclear) < len(reading.questions):
@@ -711,19 +846,83 @@ def ground_answer(
     return RecognizedAnswer(id=question.id, status="answered", text=evidence, evidence=evidence[:2000])
 
 
+def circled_answers(analysis: AnalysisOut) -> dict[str, RecognizedAnswer]:
+    """Choice questions whose number is on exactly one row of circled answers:
+    taken as they are, no AI matching."""
+    rows: dict[str, list[ObservedChoice]] = {}
+    for page in analysis.pages:
+        if page.role == "answer" and page.ocr_version >= SHEET_OCR_VERSION:
+            for mark in page.choices:
+                rows.setdefault(choice_label(mark.label), []).append(mark)
+    found = {}
+    for question in analysis.questions:
+        marks = rows.get(choice_label(question.id), [])
+        if not question.options or len(marks) != 1 or set(marks[0].selected_options) - question.options.keys():
+            continue
+        selected = marks[0].selected_options
+        found[question.id] = RecognizedAnswer(
+            id=question.id, status="answered" if selected else "blank", selected_options=selected,
+            evidence=f"Dấu chọn câu {question.id}: {', '.join(selected) or 'bỏ trống'}",
+        )
+    return found
+
+
+def without_sections(text: str, labels: set[str]) -> str:
+    """The handwriting minus the parts under the given question numbers."""
+    kept, current = [], None
+    for line in text.splitlines():
+        header = ANSWER_HEADER.fullmatch(line.strip())
+        if header:
+            current = choice_label(header[1])
+        if current not in labels:
+            kept.append(line)
+    return "\n".join(kept)
+
+
 async def read_answers(analysis: AnalysisOut) -> list[RecognizedAnswer]:
+    """Circled answers by their number; the rest matched by the AI."""
+    circled = circled_answers(analysis)
+    if not circled:
+        return await match_answers_with_ai(analysis)
+    rest = [question for question in analysis.questions if question.id not in circled]
+    matched = []
+    if rest:
+        labels = {choice_label(qid) for qid in circled}
+        part = analysis.model_copy(update={"questions": rest, "pages": [
+            page if page.role != "answer" else page.model_copy(update={
+                "text": without_sections(page.text, labels),
+                "choices": [mark for mark in page.choices if choice_label(mark.label) not in labels],
+            }) for page in analysis.pages
+        ]})
+        try:
+            matched = await match_answers_with_ai(part)
+        except ReviewRequired as exc:
+            # the written questions could not be matched: the circled ones are still graded
+            known = {item.id for item in analysis.review_items}
+            analysis.review_items.extend(QuestionReview(id=q.id, reason=str(exc)) for q in rest if q.id not in known)
+    by_question = circled | {answer.id: answer for answer in matched}
+    analysis.answers = [by_question[q.id] for q in analysis.questions if q.id in by_question]
+    return analysis.answers
+
+
+async def match_answers_with_ai(analysis: AnalysisOut) -> list[RecognizedAnswer]:
     source_lines = {}
     marked_lines = {}
     for page in analysis.pages:
         if page.role != "answer":
             continue
         for line in page.text.splitlines():
-            if line.strip():
+            if line.strip() and line.strip() != EMPTY_PAGE:
                 source_lines[len(source_lines) + 1] = line.strip()
         for mark in observed_choices(page):
             line_number = len(source_lines) + 1
+            if not mark.selected_options:
+                source_lines[line_number] = f"Câu {mark.label}: bỏ trống"
+                continue
             source_lines[line_number] = f"Dấu chọn câu {mark.label}: {', '.join(mark.selected_options)}"
             marked_lines[line_number] = mark
+    if not source_lines and any(page.role == "answer" for page in analysis.pages):
+        source_lines[1] = EMPTY_PAGE  # every answer page is blank
     sections = answer_sections(source_lines)
     if len(analysis.questions) == 1 and not analysis.questions[0].options and not marked_lines and len({label for label, _ in sections}) <= 1:
         question = analysis.questions[0]
@@ -867,6 +1066,44 @@ def question_fingerprint(question: Question) -> str:
         "several": question.allows_multiple_options,
     }
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+# Questions solved (and checked) in one call. A 40-question paper in a single
+# call came back with a few keys empty or left out (bo-3, 15/12/2026).
+SOLVE_BATCH = 20
+
+
+async def solve_in_parts(questions: list[Question], ask, usable) -> list:
+    """`ask` for each part of the questions, then once more for the few whose
+    entry is missing or not `usable`. A part that fails is asked again too;
+    ReviewRequired only when nothing came back."""
+    async def parts(wanted: list[Question]) -> tuple[list, ReviewRequired | None]:
+        size = SOLVE_BATCH
+        replies = await asyncio.gather(
+            *(ask(wanted[at:at + size]) for at in range(0, len(wanted), size)), return_exceptions=True,
+        )
+        problem = None
+        items = []
+        for reply in replies:
+            if isinstance(reply, ReviewRequired):
+                problem = reply
+            elif isinstance(reply, BaseException):
+                raise reply
+            else:
+                items += reply
+        return items, problem
+
+    by_question = {question.id: question for question in questions}
+    items, problem = await parts(questions)
+    if not items and problem is not None:
+        raise problem
+    by_id(items)  # the same question answered twice: refused, as before
+    good = {item.id: item for item in items if item.id in by_question and usable(by_question[item.id], item)}
+    left = [question for question in questions if question.id not in good]
+    if good and left:
+        more, _ = await parts(left)
+        good |= {item.id: item for item in more if item.id in by_question and usable(by_question[item.id], item)}
+    return list(good.values()) or items
 
 
 async def build_keys(
@@ -1014,9 +1251,7 @@ Dữ liệu:
                     evidence[question.id] = "Đáp án đã được kiểm ở một lần chấm trước."
         unresolved = [q for q in unresolved if q.id not in keys]
     if unresolved:
-        solved = await read_json(
-            KeyReading,
-            """Tự giải các câu cần chấm dựa trên đề dưới đây. Với trắc nghiệm, kiểm tra từng
+        solve_prompt = """Tự giải các câu cần chấm dựa trên đề dưới đây. Với trắc nghiệm, kiểm tra từng
 phương án và ghi tất cả phương án đúng, kể cả khi đề dự kiến chỉ có một. Nếu
 phải đoán chữ, số hoặc hình chưa có trong đề thì complete=false. Với tự luận, để correct_options=[] và
 sinh barem phù hợp yêu cầu. Bài toán có lời văn có thể chấm phép tính, kết quả và
@@ -1033,12 +1268,24 @@ và sympy_options {"final": "đáp số cuối trong solution"}; bỏ trống kh
 Trả JSON {"complete":true,"keys":[{"id":"1","correct_options":[],
 "rubric":[{"label":"...","max_points":1}],"solution":"...","sympy_answer":"","sympy_options":{}}]}.
 Dữ liệu:
-""" + dump(question_data(unresolved)),
-            "AI chưa giải được đề hoặc chưa lập được barem đầy đủ.",
-        )
+"""
+
+        async def solve(part: list[Question]) -> list[SolvedKey]:
+            reading = await read_json(
+                KeyReading, solve_prompt + dump(question_data(part)), "AI chưa giải được đề hoặc chưa lập được barem đầy đủ.",
+            )
+            return reading.keys
+
+        def chooses(question: Question, item: SolvedKey | VerifiedChoice) -> bool:
+            return not question.options or (bool(item.correct_options) and set(item.correct_options) <= question.options.keys())
+
+        solved = KeyReading(complete=True, keys=await solve_in_parts(unresolved, solve, chooses))
         wanted = {q.id for q in unresolved}
-        if not solved.complete or wanted - by_id(solved.keys).keys():
+        missing = wanted - by_id(solved.keys).keys()
+        if missing == wanted:
             raise ReviewRequired("AI chưa xác định được đáp án và barem của tất cả câu hỏi.")
+        for question_id in missing:  # only these wait; the others are graded
+            held[question_id] = f"Câu {question_id}: AI chưa lập được đáp án. Hãy xem lại bản đọc đề của câu này rồi chấm lại."
         # a key for a question not asked (e.g. one held back) is ignored
         solved.keys = [key for key in solved.keys if key.id in wanted]
         solved_by_id = {key.id: key for key in solved.keys}
@@ -1046,22 +1293,29 @@ Dữ liệu:
             key.id: (GradingKey.model_validate(key.model_dump(exclude={"sympy_answer", "sympy_options"})), "ai")
             for key in solved.keys
         })
-        choice_questions = [question for question in unresolved if question.options]
+        choice_questions = [question for question in unresolved if question.options and question.id not in missing]
         if choice_questions:
-            verification = await read_json(
-                ChoiceVerification,
-                """Kiểm chứng độc lập các câu trắc nghiệm. Xét từng phương án, thử ngược kết
+            check_prompt = """Kiểm chứng độc lập các câu trắc nghiệm. Xét từng phương án, thử ngược kết
 quả vào đề khi có thể. Liệt kê tất cả phương án đúng, kể cả khi đề dự kiến chỉ có một. Nếu dữ kiện không đủ hoặc
 không chắc, complete=false. Trả JSON {"complete":true,"choices":[
 {"id":"1","correct_options":["A"]}]}. Nội dung đề:
-""" + dump(question_data(choice_questions)),
-                "Chưa kiểm chứng được các đáp án trắc nghiệm do AI lập.",
-            )
-            checked = by_id(verification.choices)
-            if not verification.complete or {q.id for q in choice_questions} - checked.keys():
+"""
+
+            async def verify(part: list[Question]) -> list[VerifiedChoice]:
+                reading = await read_json(
+                    ChoiceVerification, check_prompt + dump(question_data(part)),
+                    "Chưa kiểm chứng được các đáp án trắc nghiệm do AI lập.",
+                )
+                return reading.choices
+
+            checked = by_id(await solve_in_parts(choice_questions, verify, chooses))
+            unchecked = {q.id for q in choice_questions} - checked.keys()
+            if len(unchecked) == len(choice_questions):
                 raise ReviewRequired("Chưa kiểm chứng được các đáp án trắc nghiệm do AI lập.")
             for question in choice_questions:
-                if set(checked[question.id].correct_options) != set(keys[question.id][0].correct_options):
+                if question.id in unchecked:
+                    held[question.id] = f"Câu {question.id}: chưa kiểm chứng được đáp án AI lập. Hãy kiểm tra lại câu này."
+                elif set(checked[question.id].correct_options) != set(keys[question.id][0].correct_options):
                     held[question.id] = f"Hai lượt giải câu {question.id} chưa thống nhất. Hãy kiểm tra lại câu này."
                 else:
                     evidence[question.id] = "Hai lượt AI giải độc lập cho cùng đáp án."
@@ -1069,7 +1323,11 @@ không chắc, complete=false. Trả JSON {"complete":true,"choices":[
                 solved_key = solved_by_id[question.id]
                 if question.id in held or not solved_key.sympy_answer or not solved_key.sympy_options:
                     continue
-                matches = await sympy_check.check(solved_key.sympy_answer, solved_key.sympy_options)
+                matches = await sympy_check.check(
+                    solved_key.sympy_answer, solved_key.sympy_options, rounded=bool(ROUNDED.search(question.prompt)),
+                )
+                if matches and ASKS_FOR_WRONG.search(question.prompt):
+                    matches = set(solved_key.sympy_options) - matches  # "mệnh đề nào sai": the one that differs
                 if matches and matches != set(keys[question.id][0].correct_options):
                     held[question.id] = (
                         f"Câu {question.id}: tính lại bằng SymPy ra phương án {', '.join(sorted(matches))}, khác đáp án AI "
@@ -1085,7 +1343,9 @@ không chắc, complete=false. Trả JSON {"complete":true,"choices":[
             final = solved_key.sympy_options.get("final", "")
             if not final:
                 continue
-            matches = await sympy_check.check(solved_key.sympy_answer, {"final": final})
+            matches = await sympy_check.check(
+                solved_key.sympy_answer, {"final": final}, rounded=bool(ROUNDED.search(question.prompt)),
+            )
             if matches == {"final"}:
                 evidence[question.id] = "Đáp số trong lời giải AI đã được tính lại bằng SymPy, khớp."
             elif matches == set():
@@ -1105,10 +1365,17 @@ không chắc, complete=false. Trả JSON {"complete":true,"choices":[
                     )
                     continue
             else:
-                key = fit_generated_rubric(key.model_copy(update={"correct_options": []}), question.max_points)
+                try:
+                    key = fit_generated_rubric(key.model_copy(update={"correct_options": []}), question.max_points)
+                except ReviewRequired as exc:
+                    held[question_id] = str(exc)
+                    continue
         try:
             key.validate_for(question)
         except ValueError as exc:
+            if source == "ai":
+                held[question_id] = f"{exc} Hãy xem lại bản đọc đề của câu này rồi chấm lại."
+                continue
             raise ReviewRequired(str(exc)) from exc
         keys[question_id] = (key, source)
     for question_id in held:
@@ -1433,6 +1700,7 @@ def attach_confidence(analysis: AnalysisOut, evidence: dict[str, str]) -> None:
     """Each conclusion says how sure it is, from what is already known - no
     extra AI call."""
     confirmed = all(page.confirmed for page in analysis.pages if page.role in ("exam", "answer"))
+    doubts = {choice_label(item.label): item.reason for page in analysis.pages for item in page.doubts}
     for grade in analysis.grades:
         if grade.source == "official":
             checked, note = True, "Chấm theo đáp án chính thức bạn tải lên."
@@ -1443,6 +1711,9 @@ def attach_confidence(analysis: AnalysisOut, evidence: dict[str, str]) -> None:
             checked, note = True, "Hai lượt AI giải độc lập cho cùng đáp án."
         else:
             checked, note = False, "Đáp án do AI tự lập, chưa được kiểm chứng độc lập."
+        doubt = doubts.get(choice_label(grade.id))
+        if doubt:
+            checked, note = False, f"Chỗ đọc câu này còn nghi ngờ, bạn chưa xem: {doubt}."
         grade.confidence_notes = [note, "Bản đọc đã được bạn xác nhận." if confirmed else "Bản đọc chưa được bạn xác nhận."]
         grade.confidence = "high" if checked and confirmed else "low"
 

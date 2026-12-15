@@ -58,7 +58,21 @@ class Settings(BaseSettings):
     # grading). Measured 01/12/2026 on two handwritten sets: gpt-4o-mini read
     # 9,5 m as 0,5 m and dropped words from an answer (no score possible);
     # gpt-4o read both right, 3-4x faster, about 0,033 USD a submission.
-    exam_vision_model: str = "gpt-4o"
+    # Since 15/12/2026 the photos are read by exam_sheet_model below, and this
+    # model solves and grades: gpt-6.2-sol worked out 31 of 31 chemistry keys
+    # right (4 more held back) and made none of gpt-4o's 3 wrong maths keys, at
+    # a slightly lower cost.
+    exam_vision_model: str = "gpt-6.2-sol"
+    # Plan V (15/12/2026): the photos of a submission are read once each by this
+    # model - printed questions, circled answers and handwriting together
+    # (app/services/exam_sheet.py). Measured on 35 circled answers: 35 right,
+    # against 12-13 with the two separate gpt-4o readings; about 0,02-0,03 USD
+    # a photo. "" = the separate readings (exam_read_model / exam_vision_model),
+    # which also take over when this reading fails and for official keys.
+    exam_sheet_model: str = "gpt-6.2-sol"
+    # A cheaper model reads the same photo again; the questions the two differ
+    # on are shown to the learner first. "" = no second reading.
+    exam_sheet_check_model: str = "gpt-5.6-luna"
     # Cost step C2 (02/12/2026): each exam page is first read by this cheaper
     # model; only a page it is unsure of is read again by exam_vision_model.
     # The learner checks every reading before grading. "" = read with

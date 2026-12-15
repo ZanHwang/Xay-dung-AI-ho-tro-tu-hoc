@@ -10,7 +10,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { useModalLayer } from "@/hooks/use-modal-layer";
 import { PdfViewer } from "@/features/reading/components/pdf-viewer";
 import { MathText } from "@/features/tutor/components/math-text";
-import { examApi, type CircledAnswer, type ExamFile, type PageReading, type Submission } from "../services/exam-api";
+import { examApi, type CircledAnswer, type ExamFile, type PageReading, type ReadingDoubt, type Submission } from "../services/exam-api";
 
 /** One photo (or one page of a PDF) and every reading the AI made of it: a
  * "Làm trên đề" photo is read twice - its printed questions (exam) and the
@@ -24,6 +24,7 @@ export interface ImageGroup {
 }
 
 export const readingKey = (page: PageReading) => `${page.role}|${page.file}|${page.page}`;
+export const doubtKey = (page: PageReading, doubt: ReadingDoubt) => `${readingKey(page)}|${doubt.label}`;
 
 const ROLE_ORDER: Record<string, number> = { answer: 0, exam: 1, official: 2 };
 export const readingLabel: Record<string, string> = { answer: "Bài làm", exam: "Đề", official: "Đáp án" };
@@ -222,13 +223,39 @@ function ReadingText({ label, text, limit, disabled, editing, onEditing, onText,
   );
 }
 
+/** The questions the learner has to compare with the photo before grading (plan V). */
+function DoubtList({ page, looked, disabled, onLooked }: {
+  page: PageReading; looked: Set<string>; disabled: boolean; onLooked: (key: string, done: boolean) => void;
+}) {
+  const doubts = page.doubts ?? [];
+  if (!doubts.length) return null;
+  return (
+    <div className="doubts" role="group" aria-label="Câu cần xem kỹ">
+      <b className="block"><AlertTriangle className="mr-1 inline size-4" aria-hidden />{doubts.length} câu cần xem kỹ</b>
+      <p className="meta">So với ảnh, sửa bên dưới nếu sai, rồi đánh dấu đã xem.</p>
+      {doubts.map((doubt) => {
+        const key = doubtKey(page, doubt);
+        return (
+          <label key={key} className="doubt">
+            <input
+              type="checkbox" checked={looked.has(key)} disabled={disabled}
+              onChange={(event) => onLooked(key, event.currentTarget.checked)}
+            />
+            <span><b>{/^\d|^[A-Z]+\.\d/.test(doubt.label) ? `Câu ${doubt.label}` : "Phần không có số câu"}</b>: {doubt.reason}</span>
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
 /** A reading has something to grade: text, or (answer pages) circled answers. */
 export function hasContent(page: PageReading, text: string, marks: CircledAnswer[] | undefined): boolean {
   return Boolean(text.trim()) || (page.role === "answer" && (marks ?? []).some((mark) => mark.selected_options.length));
 }
 
 export function ReadingCheck({
-  submission, groups, title, note, texts, onText, choices, onChoices, textLimit, fixer, busy, error, canConfirm, onConfirm, onClose,
+  submission, groups, title, note, texts, onText, choices, onChoices, looked, onLooked, textLimit, fixer, busy, error, canConfirm, onConfirm, onClose,
 }: {
   submission: Submission;
   groups: ImageGroup[];
@@ -240,6 +267,9 @@ export function ReadingCheck({
   /** The circled answers of each answer reading, as checked so far. */
   choices: Record<string, CircledAnswer[]>;
   onChoices: (key: string, rows: CircledAnswer[]) => void;
+  /** Questions in doubt already compared with the photo (doubtKey). */
+  looked: Set<string>;
+  onLooked: (key: string, done: boolean) => void;
   /** "Nhờ AI sửa" for one reading (kept in exam-confirm.tsx). */
   fixer: (text: string, onFixed: (text: string) => void) => React.ReactNode;
   busy: boolean;
@@ -263,7 +293,18 @@ export function ReadingCheck({
   const filled = (page: PageReading) => hasContent(page, texts[readingKey(page)] ?? "", choices[readingKey(page)]);
   // the AI was unsure, or nothing is left to grade on it
   const flagged = (page: PageReading) => !filled(page) || (!page.readable && !(page.role === "answer" && filled(page)));
-  const needsLook = (item: ImageGroup) => item.readings.some(flagged);
+  const waiting = (page: PageReading) => (page.doubts ?? []).filter((doubt) => !looked.has(doubtKey(page, doubt))).length;
+  const needsLook = (item: ImageGroup) => item.readings.some((page) => flagged(page) || waiting(page) > 0);
+  const left = groups.reduce((sum, item) => sum + item.readings.reduce((count, page) => count + waiting(page), 0), 0);
+
+  /** The next reading with a question still to look at. */
+  function goToDoubt() {
+    const at = groups.findIndex((item) => item.readings.some((page) => waiting(page) > 0));
+    const page = groups[at]?.readings.find((item) => waiting(item) > 0);
+    if (!page) return;
+    setTabs((previous) => ({ ...previous, [groups[at].key]: page.role }));
+    go(at);
+  }
 
   function go(next: number) {
     const target = groups[next];
@@ -278,10 +319,11 @@ export function ReadingCheck({
         {narrow ? null : <span className="file-ic" aria-hidden="true"><ScanText className="size-5" /></span>}
         <div>
           <h2>{title}</h2>
-          <p role="status">Ảnh {index + 1}/{groups.length} · đã xem {seen.size}/{groups.length}</p>
+          <p role="status">Ảnh {index + 1}/{groups.length} · đã xem {seen.size}/{groups.length}{left ? ` · còn ${left} câu cần xem kỹ` : ""}</p>
         </div>
+        {left ? <Button type="button" variant="outline" onClick={goToDoubt}>{narrow ? "Câu cần xem" : "Đến câu cần xem"}</Button> : null}
         {/* a phone keeps room for the status line: the same button, a shorter label */}
-        <Button type="button" disabled={busy || !canConfirm} onClick={onConfirm} aria-label={narrow ? "Xác nhận và chấm" : undefined}>
+        <Button type="button" disabled={busy || !canConfirm || left > 0} onClick={onConfirm} aria-label={narrow ? "Xác nhận và chấm" : undefined}>
           <CheckCheck aria-hidden /> {busy ? "Đang gửi…" : narrow ? "Chấm" : "Xác nhận và chấm"}
         </Button>
         <button type="button" className="more" onClick={onClose} aria-label="Đóng (Esc), giữ chỗ đã sửa">
@@ -307,13 +349,14 @@ export function ReadingCheck({
                     onClick={() => setTabs((previous) => ({ ...previous, [group.key]: item.role }))}
                   >
                     {readingLabel[item.role] ?? item.role}
-                    {flagged(item) ? <AlertTriangle className="ml-1 inline size-4" aria-label="cần xem" /> : null}
+                    {flagged(item) || waiting(item) ? <AlertTriangle className="ml-1 inline size-4" aria-label="cần xem" /> : null}
                   </button>
                 ))}
               </div>
             ) : null}
             {reading.readable || (filled(reading) && reading.role === "answer") ? null : <span className="pill pill-amber self-start">Chưa đọc rõ</span>}
             {reading.reading_note ? <p className="meta">AI ghi chú: {reading.reading_note}</p> : null}
+            <DoubtList page={reading} looked={looked} disabled={busy} onLooked={onLooked} />
             {reading.role === "answer" ? (
               <CircledTable rows={choices[key] ?? []} disabled={busy} onChange={(rows) => onChoices(key, rows)} />
             ) : null}

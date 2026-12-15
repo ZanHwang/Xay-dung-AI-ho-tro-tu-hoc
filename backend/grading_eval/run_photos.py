@@ -23,6 +23,7 @@ from pathlib import Path
 
 from app.ai import vision
 from app.config import settings
+from app.schemas.exam import PageReading
 from app.services.exam_grading import analyze_submission
 from app.services.exam_grading import KEY_CACHE
 from app.services.exam_uploads import ExamUpload, file_format, render_uploads
@@ -146,6 +147,13 @@ def main() -> None:
                         help="G 6.1: model that solves the paper and checks the key (default EXAM_SOLVE_MODEL / gpt-4o)")
     parser.add_argument("--structure-model", default=None,
                         help="G 6.1: model that turns the page readings into questions (default EXAM_STRUCTURE_MODEL / gpt-4o)")
+    parser.add_argument("--sheet-model", default=None,
+                        help='plan V: model that reads each photo in one look; "none" = the separate readings as before')
+    parser.add_argument("--grade-model", default=None,
+                        help="model of every step after the reading (default EXAM_VISION_MODEL)")
+    parser.add_argument("--effort", default=None, help="REASONING_EFFORT of gpt-5 and later")
+    parser.add_argument("--readings", default=None,
+                        help="result.json of an earlier run: grade from its page readings, no photo is read")
     parser.add_argument("--split-pages", action="store_true",
                         help="G 6.3: read a sharp handwritten page as a top and a bottom half")
     parser.add_argument("--twice", action="store_true",
@@ -155,6 +163,16 @@ def main() -> None:
         raise SystemExit("OPENAI_API_KEY is not set (backend/.env).")
     if args.read_model is not None:
         settings.exam_read_model = "" if args.read_model == "none" else args.read_model
+    if args.sheet_model is not None:
+        settings.exam_sheet_model = "" if args.sheet_model == "none" else args.sheet_model
+    if args.grade_model is not None:
+        settings.exam_vision_model = args.grade_model
+    if args.effort is not None:
+        settings.reasoning_effort = args.effort
+    readings = None
+    if args.readings:
+        saved = json.loads(Path(args.readings).read_text(encoding="utf-8"))["analysis"]["pages"]
+        readings = [PageReading.model_validate(page) for page in saved]
     if args.split_pages:
         settings.exam_split_pages = True
     if args.solve_model is not None:
@@ -172,7 +190,7 @@ def main() -> None:
     async def grade_all():
         cache = MemoryKeyCache()
         KEY_CACHE.set(cache if args.twice else None)
-        first = await analyze_submission(pages)
+        first = await analyze_submission(pages, page_readings=readings)
         second["first_calls"] = len(CALLS)
         if args.twice:
             mark, started_again = len(CALLS), time.perf_counter()
@@ -192,7 +210,8 @@ def main() -> None:
     result = {"when": datetime.now().isoformat(timespec="seconds"), "folder": folder.name, "mode": mode,
               "seconds": round(time.perf_counter() - started, 1), "calls": first_calls, "cost_usd": cost(first_calls),
               "by_stage": cost_by_stage(first_calls),
-              "models": {"đọc trang": settings.exam_read_model or settings.exam_vision_model,
+              "models": {"đọc một lần (V)": f"{settings.exam_sheet_model} + {settings.exam_sheet_check_model}" if settings.exam_sheet_model else "tắt",
+                         "đọc trang": settings.exam_read_model or settings.exam_vision_model,
                          "đọc lại / chữ viết tay": settings.exam_vision_model,
                          "lấy đề": settings.exam_structure_model or settings.exam_vision_model,
                          "giải đáp án": settings.exam_solve_model or settings.exam_vision_model,

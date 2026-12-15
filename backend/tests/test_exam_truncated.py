@@ -16,6 +16,7 @@ from tests.test_processing_limits import openai
 
 def test_a_structured_answer_cut_at_the_cap_raises_truncated(monkeypatch):
     state = openai(monkeypatch, vision, [(200, {"choices": [{"message": {"content": "{\"text\": \"lặp lặp"}, "finish_reason": "length"}]})])
+    monkeypatch.setattr(settings, "exam_vision_model", "gpt-4o")
     with pytest.raises(AITruncatedError):
         asyncio.run(vision.exam_json("Đọc trang", b"jpeg"))
     assert json.loads(state["requests"][0].content)["max_tokens"] == 12000

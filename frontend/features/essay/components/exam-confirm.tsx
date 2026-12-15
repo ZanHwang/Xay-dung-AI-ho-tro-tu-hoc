@@ -4,7 +4,7 @@ import { useState } from "react";
 import { ScanText, Wand2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { examApi, type CircledAnswer, type PageReading, type Submission } from "../services/exam-api";
-import { ReadingCheck, groupByImage, hasContent, readingKey } from "./reading-check";
+import { ReadingCheck, doubtKey, groupByImage, hasContent, readingKey } from "./reading-check";
 
 /** Most characters the server takes for one page reading. */
 export const PAGE_TEXT_LIMIT = 18000;
@@ -96,6 +96,7 @@ export function ConfirmReadings({
   const [choices, setChoices] = useState<Record<string, CircledAnswer[]>>(
     () => Object.fromEntries(pages.filter((page) => page.role === "answer").map((page) => [pageKey(page), page.choices ?? []])),
   );
+  const [looked, setLooked] = useState<Set<string>>(() => new Set());
   const [open, setOpen] = useState(bare);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -112,8 +113,9 @@ export function ConfirmReadings({
         role: page.role, file: page.file, page: page.page, text: (texts[pageKey(page)] ?? "").trim(),
         ...(page.role === "answer" ? {
           choices: (choices[pageKey(page)] ?? []).map((row) => ({ label: row.label.trim(), selected_options: row.selected_options }))
-            .filter((row) => row.label && row.selected_options.length),
+            .filter((row) => row.label),
         } : {}),
+        checked: (page.doubts ?? []).filter((item) => looked.has(doubtKey(page, item))).map((item) => item.label),
       }))));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Chưa gửi được bản đọc.");
@@ -132,6 +134,12 @@ export function ConfirmReadings({
       onText={(key, value) => setTexts((previous) => ({ ...previous, [key]: value }))}
       choices={choices}
       onChoices={(key, rows) => setChoices((previous) => ({ ...previous, [key]: rows }))}
+      looked={looked}
+      onLooked={(key, done) => setLooked((previous) => {
+        const next = new Set(previous);
+        if (done) next.add(key); else next.delete(key);
+        return next;
+      })}
       textLimit={PAGE_TEXT_LIMIT}
       fixer={(text, onFixed) => <AskAiToFix submission={submission} text={text} disabled={busy || disabled} onFixed={onFixed} />}
       busy={busy || disabled}

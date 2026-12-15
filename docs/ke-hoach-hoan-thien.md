@@ -201,5 +201,21 @@ Lý do: chủ đề rộng lấy tới 30 đoạn (ngưỡng 0,3) → 25/52 tran
 nên bài học cũ cũng gọn lại; không đổi ngưỡng tìm kiếm (dùng chung Hỏi AI, màn Đọc, số liệu đã đo).
 - [x] U1 `topic-learn-dialog.tsx`: 6 trang liên quan nhất, nút "Xem thêm trang liên quan (còn N)" thêm 6 trang mỗi lần, nối xuống dưới; bỏ `loading="lazy"` (ảnh đã tải rồi, vẽ muộn làm nút nhảy khỏi màn hình)
 - [x] U2 bộ bấm thử `path`: thêm 7 kiểm tra (số trang, số ảnh tải, xem thêm, mở lại)
-- [x] U3 tsc, eslint 0 lỗi, unit 70/70, build; bộ path 20, layer 36, home 40, a 109: 0 lỗi  - [x] U4 tài liệu  - [ ] U5 commit, push, deploy frontend (hỏi trước)
+- [x] U3 tsc, eslint 0 lỗi, unit 70/70, build; bộ path 20, layer 36, home 40, a 109: 0 lỗi  - [x] U4 tài liệu  - [x] U5 commit 27a3cde, push, frontend a882ec83 (15/12)
 - Chưa làm: ảnh trang tải lỗi vẫn để trống (chưa có báo lỗi / thử lại)
+
+### V — Chấm bài: thay phần đọc ảnh (owner duyệt 15/12/2026; gọi AI thật tối đa 1,5 USD; hỏi lại trước khi commit/deploy)
+Lý do: bài Hóa 35 câu app đọc đúng 12–13 dấu khoanh; gpt-6.2-sol nhìn cả trang một lần đọc đúng 34, đủ 35 khi nối câu ngắt trang.
+- [x] V1 Mỗi ảnh đọc một lần (đề + phương án + dấu khoanh + chữ viết tay), gpt-6.2-sol, ảnh giữ ~2000 px
+- [x] V2 Nối câu ngắt trang, giữ số câu in, ghi được đáp án Đúng/Sai
+- [x] V3 gpt-5.6-luna đọc lại để đối chiếu; gắn cờ câu nghi ngờ (lệch nhau, khoanh bị gạch, bị cắt, mờ)
+- [x] V4 Màn xác nhận: câu nghi ngờ lên đầu, xem hết mới chấm được; "độ tin cao" chỉ khi không còn nghi ngờ
+- [x] V5 Một câu hỏng không dừng cả bài
+- [x] V6 pytest 637 đạt + 1 bỏ qua, tsc, eslint 0 lỗi, unit 71/71, build; bộ onpaper, confirm, grading, mistakes, poll, layer, home: 0 lỗi
+- [x] V7 Đo (1,46 USD; mỗi cấu hình 1 lần; `ket-qua-do/20261215-doc-anh-model-moi/tron-bai`): chọn gpt-6.2-sol cho mọi bước
+      - bo-6: đọc khoanh 35/35; đáp án gpt-4o 34/35 đúng (sai câu 16), sol 31/31 đúng, giữ lại 4
+      - bo-4: gpt-4o lập sai 3 đáp án (I.2, II.1a, II.1c); sol 12/13, câu II.2a còn bàn (đề làm tròn không rõ), giữ lại 6
+      - bo-3: sol 32/40 câu chấm được, Phần I khớp 13/14 câu đã chấm (câu 14 người chấm nhầm)
+      - Sau lượt đo này mới sửa: SymPy giữ oan câu làm tròn / "mệnh đề nào sai"; giải theo nhóm 20 câu và hỏi lại câu sót → CHƯA đo lại bằng AI thật
+      - Thêm ngoài dự kiến: lấy câu hỏi thẳng từ bản đọc, bỏ lượt gọi AI tách câu (gpt-4o đổi số câu, chép sai phương án)
+- [ ] V8 Báo kết quả, hỏi owner trước khi commit/deploy

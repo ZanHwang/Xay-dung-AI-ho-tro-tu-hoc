@@ -73,13 +73,13 @@ def _wait_seconds(attempt: int, response: Optional[httpx.Response]) -> float:
     return min(2.0 ** attempt, _BACKOFF_CAP_SECONDS)
 
 
-# Reasoning models (gpt-5 family, o-series) take max_completion_tokens - which
+# Reasoning models (gpt-5 and later, o-series) take max_completion_tokens - which
 # also covers their hidden reasoning, hence the headroom - and no temperature.
 REASONING_HEADROOM = 4000
 
 
 def is_reasoning_model(model: str) -> bool:
-    return (model or "").lower().startswith(("gpt-5", "o1", "o3", "o4"))
+    return (model or "").lower().startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
 
 
 def model_params(model: str, max_tokens: int, temperature: float) -> Dict[str, Any]:

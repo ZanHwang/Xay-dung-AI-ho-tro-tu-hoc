@@ -52,22 +52,32 @@ def _same(a: complex, b: complex) -> bool:
     return abs(a - b) <= TOLERANCE * max(1.0, abs(a), abs(b))
 
 
-def matching_options(answer: str, options: dict[str, str]) -> set[str] | None:
+def _rounds_to(target: complex, text: str) -> bool:
+    """The target rounds to this decimal number as written ("771", "2.67")."""
+    text = text.strip()
+    if not re.fullmatch(r"-?\d+(?:\.\d+)?", text):
+        return False
+    half_unit = 0.5 * 10 ** -len(text.partition(".")[2])
+    return abs(target - float(text)) <= half_unit * (1 + 1e-9)
+
+
+def matching_options(answer: str, options: dict[str, str], rounded: bool = False) -> set[str] | None:
     """Letters whose value equals the answer; None when nothing can be said
-    (the answer or any option is not a number SymPy can compute)."""
+    (the answer or any option is not a number SymPy can compute). `rounded`:
+    the question asks for a rounded result, so 770.7 is the same as 771."""
     target = _value(answer)
     if target is None or not options:
         return None
     values = {letter: _value(text) for letter, text in options.items()}
     if any(value is None for value in values.values()):
         return None
-    return {letter for letter, value in values.items() if _same(value, target)}
+    return {letter for letter, value in values.items() if _same(value, target) or (rounded and _rounds_to(target, options[letter]))}
 
 
-async def check(answer: str, options: dict[str, str]) -> set[str] | None:
+async def check(answer: str, options: dict[str, str], rounded: bool = False) -> set[str] | None:
     """matching_options, given SECONDS at most (a hard integral must not hold
     a grading up: no conclusion then)."""
     try:
-        return await asyncio.wait_for(asyncio.to_thread(matching_options, answer, options), SECONDS)
+        return await asyncio.wait_for(asyncio.to_thread(matching_options, answer, options, rounded), SECONDS)
     except asyncio.TimeoutError:
         return None

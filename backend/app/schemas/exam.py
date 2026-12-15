@@ -81,6 +81,13 @@ class NumberDispute(BaseModel):
     second: str = Field(default="", max_length=2000)
 
 
+class ReadingDoubt(BaseModel):
+    """A question of a page the learner has to look at before it is graded:
+    two readings differ, a circle was crossed out, or the AI was unsure."""
+    label: str = Field(max_length=48)
+    reason: str = Field(max_length=600)
+
+
 class PageReading(BaseModel):
     role: FileRole
     file: str
@@ -91,6 +98,7 @@ class PageReading(BaseModel):
     reading_note: str = Field(default="", max_length=1000)
     choices: list[ObservedChoice] = Field(default_factory=list, max_length=50)
     disputes: list[NumberDispute] = Field(default_factory=list, max_length=50)
+    doubts: list[ReadingDoubt] = Field(default_factory=list, max_length=50)
     # The learner looked at this reading and confirmed or corrected it.
     confirmed: bool = False
 
@@ -134,6 +142,8 @@ class PageConfirm(BaseModel):
     # The circled answers as the learner checked them (answer pages); None
     # keeps the AI's.
     choices: list[ObservedChoice] | None = Field(default=None, max_length=50)
+    # Questions in doubt (PageReading.doubts) the learner looked at.
+    checked: list[str] = Field(default_factory=list, max_length=50)
 
 
 class ConfirmPagesIn(BaseModel):

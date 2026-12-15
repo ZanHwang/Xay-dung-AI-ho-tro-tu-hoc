@@ -77,11 +77,15 @@ export interface Submission extends SubmissionSummary {
   files: ExamFile[];
 }
 
+export interface ReadingDoubt { label: string; reason: string }
+
 export interface PageReading {
   role: FileRole; file: string; page: number; text: string; readable: boolean;
   /** What the AI says it could not read well on this page. */
   reading_note?: string;
   choices: CircledAnswer[];
+  /** Questions to look at before grading: two readings differ, a crossed-out circle, the AI unsure. */
+  doubts?: ReadingDoubt[];
   /** The learner already checked / corrected this reading. */
   confirmed?: boolean;
 }
@@ -113,6 +117,8 @@ export interface PageConfirm {
   role: FileRole; file: string; page: number; text: string;
   /** Answer pages: the circled answers as the learner checked them. */
   choices?: CircledAnswer[];
+  /** Questions in doubt the learner looked at. */
+  checked?: string[];
 }
 
 async function appendFiles(form: FormData, field: UploadRole, files: File[]) {

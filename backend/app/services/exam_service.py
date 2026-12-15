@@ -20,7 +20,7 @@ from app.models.exam_key_cache import ExamKeyCache
 from app.services.exam_mistakes import known_topics, mistakes_summary, paper_mistakes, save_mistakes, tag_mistakes
 from app.schemas.exam import GradingKey
 from app.services.exam_grading import (
-    EXAM_OCR_VERSION, KEY_CACHE, analyze_submission, fix_reading, read_submission, recoverable_choice_marks,
+    KEY_CACHE, analyze_submission, fix_reading, ocr_version, read_submission, recoverable_choice_marks,
 )
 from app.config import settings
 from app.services.exam_uploads import HANDWRITING_DISABLED_MESSAGE, ExamPage, ExamUpload, render_uploads
@@ -58,16 +58,20 @@ def grading_analysis(attempts: int = 1, pages: list[PageReading] | None = None) 
 
 
 def checked_choices(read: list[ObservedChoice], checked: list[ObservedChoice]) -> list[ObservedChoice]:
-    """The circled answers as the learner checked them. A row left with no
-    option is a blank answer (dropped, as the AI leaves blanks out); a row the
-    learner did not change keeps what the AI read beside the mark."""
+    """The circled answers as the learner checked them. A row the learner did
+    not change keeps what the AI read beside the mark. A row with no option is
+    a blank answer: kept when the AI read that question on the page (one row
+    per question, exam_sheet.py), else dropped."""
     before = {(item.label, tuple(sorted(item.selected_options))): item for item in read}
+    by_number = {item.label for item in read if item.letter_only}
     kept = []
     for item in checked:
-        if not item.selected_options:
+        if not item.selected_options and item.label not in by_number:
             continue
         same = before.get((item.label, tuple(sorted(item.selected_options))))
-        kept.append(same.model_copy() if same else ObservedChoice(label=item.label, selected_options=item.selected_options))
+        kept.append(same.model_copy() if same else ObservedChoice(
+            label=item.label, selected_options=item.selected_options, letter_only=item.label in by_number,
+        ))
     return kept
 
 
@@ -442,6 +446,7 @@ class ExamService:
                     raise HTTPException(422, f"Trang {change.page} của {change.file} chưa có nội dung. Hãy chép lại trang này.")
                 page.text, page.readable, page.confirmed = change.text.strip(), True, True
                 page.disputes, page.reading_note = [], ""
+                page.doubts = [item for item in page.doubts if item.label not in change.checked]
             effect = self.db.execute(
                 update(ExamSubmission).where(
                     ExamSubmission.id == submission_id, ExamSubmission.revision == data.revision,
@@ -475,7 +480,7 @@ class ExamService:
             can_reuse = {"exam", "answer"} <= roles and all(page.readable for page in previous.pages)
             if not can_reuse and not previous.review_items:
                 can_reuse = bool(recoverable_choice_marks(previous.pages))
-            can_reuse = can_reuse and all(page.ocr_version == EXAM_OCR_VERSION for page in previous.pages)
+            can_reuse = can_reuse and all(page.ocr_version == ocr_version() for page in previous.pages)
             if row.revision != revision:
                 raise HTTPException(409, "Bài nộp đã thay đổi. Hãy mở lại trước khi tiếp tục.")
             effect = self.db.execute(

@@ -779,6 +779,9 @@ textarea.input { min-height: 96px; resize: vertical; }
 .check-side .segmented { align-self: flex-start; }
 .check-text { display: flex; flex: 1 0 auto; flex-direction: column; gap: 4px; }
 .check-text textarea { flex: 1; min-height: 220px; resize: vertical; }
+.doubts { padding: 10px 12px; border: 1px solid #D9A400; border-radius: 10px; background: var(--warn-soft); }
+.doubt { display: flex; gap: 10px; align-items: flex-start; min-height: 44px; padding: 8px 0; cursor: pointer; }
+.doubt input { flex: none; width: 20px; height: 20px; margin-top: 3px; accent-color: var(--accent); }
 .check-foot { align-items: center; justify-content: space-between; }
 .check-strip { display: flex; flex: 1; justify-content: center; gap: 6px; min-width: 0; overflow-x: auto; padding: 2px; }
 .check-dot {

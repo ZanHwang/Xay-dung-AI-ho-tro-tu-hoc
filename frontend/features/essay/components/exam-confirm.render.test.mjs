@@ -115,6 +115,20 @@ test("before grading the check opens full screen: one photo, tabs Bài làm / Đ
   assert.match(html, /Đang tải ảnh gốc…/);
 });
 
+test("questions in doubt are listed with their reason and block grading until looked at", () => {
+  const html = render({
+    submission: submission([
+      page({ choices: [{ label: "7", selected_options: ["B"] }], doubts: [{ label: "7", reason: "lượt đọc thứ hai thấy A, không phải B" }] }),
+    ]),
+    mode: "review", bare: true,
+  });
+  assert.match(html, /1 câu cần xem kỹ/);
+  assert.match(html, /Câu 7<\/b>: lượt đọc thứ hai thấy A, không phải B/);
+  assert.match(html, /còn 1 câu cần xem kỹ/);
+  assert.match(html, /aria-label="Ảnh 1, cần xem"/);
+  assert.match(html, /<button disabled=""> Xác nhận và chấm<\/button>/);
+});
+
 test("a reading with text shows its formulas drawn, 'Sửa' for the raw text", () => {
   const html = render({ submission: submission([page({ role: "exam", file: "de.pdf", text: "Câu 1. $x^2 = 4$" })]), mode: "review", bare: true });
   assert.match(html, /<div class="math">Câu 1\. \$x\^2 = 4\$<\/div>/);
