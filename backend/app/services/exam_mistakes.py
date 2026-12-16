@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from app.ai.llm import llm_manager
 from app.ai.stage import AI_STAGE
 from app.config import settings
+from app.models.exam import ExamSubmission
 from app.models.exam_mistake import ExamMistake
 from app.schemas.exam import AnalysisOut
 
@@ -45,6 +46,82 @@ def _name(items) -> str:
     """The spelling of a topic used most often (the latest one on a tie)."""
     counts = Counter(item.topic for item in items)
     return max(counts, key=lambda name: (counts[name], -next(i for i, item in enumerate(items) if item.topic == name)))
+
+
+# "Số oxi hóa - hợp chất": the topic, then the part of it. "Oxi hóa - khử" is
+# one name, not a topic and a part.
+_PART = re.compile(r"\s+[-–—]\s+(?!khử\b)|:\s+", re.IGNORECASE)
+
+
+def _grouped(rows) -> list[tuple[str, list, list[str]]]:
+    """The mistakes by broad topic: (name, mistakes, parts of the topic).
+    Topics with the same beginning become one ("Số oxi hóa - calcium",
+    "Số oxi hóa - nitrogen" -> "Số oxi hóa"); one alone keeps its full name."""
+    split = {}
+    members: dict[str, set[str]] = defaultdict(set)
+    for row in rows:
+        if row.topic not in split:
+            head, *rest = _PART.split(row.topic, maxsplit=1)
+            split[row.topic] = (head.strip(), rest[0].strip() if rest else "")
+            members[topic_key(head)].add(topic_key(row.topic))
+    groups: dict[str, list] = defaultdict(list)
+    for row in rows:
+        head = topic_key(split[row.topic][0])
+        groups[head if len(members[head]) > 1 else topic_key(row.topic)].append(row)
+    out = []
+    for items in groups.values():
+        if len({topic_key(item.topic) for item in items}) == 1:
+            out.append((_name(items), items, []))
+            continue
+        parts: dict[str, list[str]] = defaultdict(list)
+        for item in items:
+            if part := split[item.topic][1]:
+                parts[topic_key(part)].append(part)
+        ordered = sorted(parts.values(), key=lambda names: -len(names))
+        out.append((Counter(split[item.topic][0] for item in items).most_common(1)[0][0], items, [names[0] for names in ordered]))
+    return out
+
+
+def _marks(prompt: str) -> tuple[str, frozenset[str]]:
+    """What tells a question apart: its digits in order and its words."""
+    text = re.sub(r"\\[a-z]+", " ", unicodedata.normalize("NFKC", prompt).casefold())
+    text = re.sub(r"[\\${}_^]", "", text)
+    return "".join(re.findall(r"\d", text)), frozenset(re.findall(r"[^\W\d_]+", text))
+
+
+# The same paper photographed again reads nearly the same: 58-100% of its
+# questions found in the other reading, 0% between different papers (measured
+# 15/12/2026 on 13 readings of 4 papers).
+SAME_PAPER = 0.5
+
+
+def _same_paper(old: list, new: list) -> bool:
+    by_digits = defaultdict(list)
+    for digits, words in new:
+        by_digits[digits].append(words)
+    found = sum(
+        any(len(words & other) >= 0.6 * len(words | other) for other in by_digits[digits]) for digits, words in old if words
+    )
+    return bool(old) and found >= SAME_PAPER * len(old)
+
+
+def replaced_papers(db, user_id: UUID, keep: UUID | None = None) -> set[UUID]:
+    """Papers handed in again later (the same questions): only the latest
+    grading of a paper counts. `keep` is counted in place of its other versions."""
+    rows = (db.query(ExamSubmission.id, ExamSubmission.analysis).filter(ExamSubmission.user_id == user_id)
+            .order_by(ExamSubmission.created_at.desc()).all())
+    rows.sort(key=lambda row: row.id != keep)  # `keep` first, the others still latest first
+    kept, replaced = [], set()
+    for submission_id, raw in rows:
+        analysis = json.loads(raw)
+        if not analysis.get("grades"):
+            continue  # not graded (yet): takes nobody's place
+        marks = [_marks(question["prompt"]) for question in analysis.get("questions", [])]
+        if any(_same_paper(marks, newer) for newer in kept):
+            replaced.add(submission_id)
+        else:
+            kept.append(marks)
+    return replaced
 
 
 def _weight(items, now: datetime) -> float:
@@ -85,17 +162,30 @@ async def tag_mistakes(analysis: AnalysisOut, known: list[str] | None = None) ->
     if not grades:
         return []
     questions = {q.id: q for q in analysis.questions}
-    data = [{
-        "id": grade.id,
-        "question": (questions[grade.id].prompt if grade.id in questions else "")[:600],
-        "feedback": grade.feedback[:500],
-        "correction": grade.correction[:500],
-    } for grade in grades]
+    answers = {answer.id: answer for answer in analysis.answers}
+
+    def seen(grade) -> dict:
+        question, answer = questions.get(grade.id), answers.get(grade.id)
+        item = {"id": grade.id, "question": (question.prompt if question else "")[:600]}
+        if question and question.options:
+            # what was picked says what went wrong; "does not match the key" does not
+            item |= {
+                "options": {label: text[:200] for label, text in question.options.items()},
+                "chosen": answer.selected_options if answer else [], "right": grade.correct_options,
+            }
+        else:
+            item |= {"answer": (answer.text if answer else "")[:600], "feedback": grade.feedback[:500]}
+        return item | {"blank": bool(answer and answer.status == "blank"), "correction": grade.correction[:500]}
+
+    data = [seen(grade) for grade in grades]
     prompt = (
         "Với mỗi câu học sinh làm sai hoặc chưa đủ dưới đây, ghi chủ đề kiến thức ngắn gọn (2-6 từ, tiếng Việt, "
-        "ví dụ \"Tích phân - diện tích hình phẳng\") và loại lỗi chính, chọn đúng một trong: "
+        "ví dụ \"Tích phân - diện tích hình phẳng\"; là phần kiến thức chung cần ôn, không đưa tên chất, công thức "
+        "hay con số riêng của câu vào tên) và loại lỗi chính, chọn đúng một trong: "
         + ", ".join(f"{key} ({label})" for key, label in ERROR_TYPES.items())
-        + ". summary: một câu nêu lỗi cụ thể. Chỉ dựa vào dữ liệu, không giải lại. "
+        + ". summary: một câu nêu lỗi cụ thể. Câu trắc nghiệm: so phương án đã chọn (chosen) với phương án đúng (right) "
+        "để nói học sinh nhầm gì, ví dụ nhầm dấu, nhầm hai khái niệm, đọc sót chữ \"không đúng\" của đề; "
+        "câu bỏ trống (blank) thì chỉ ghi là bỏ trống. Chỉ dựa vào dữ liệu, không giải lại. "
         + (("Nếu câu thuộc một chủ đề đã có dưới đây thì dùng lại ĐÚNG tên đó, chỉ đặt tên mới khi không chủ đề nào hợp: "
             + json.dumps(known, ensure_ascii=False) + ". ") if known else "")
         + 'Trả JSON {"mistakes":[{"id":"1","topic":"...","error_type":"tinh_toan","summary":"..."}]}.\n'
@@ -129,25 +219,25 @@ def save_mistakes(db, user_id: UUID, submission_id: UUID, tagged: list[TaggedMis
     ) for item in tagged)
 
 
-def mistakes_summary(db, user_id: UUID, recent: int = 10) -> dict:
-    """Topics and kinds of mistakes that keep coming back. Topics are ranked
-    by their mistakes with older ones counting less (G 7.2: half as much
-    after HALF_LIFE_DAYS); the plain count is shown too."""
+def mistakes_summary(db, user_id: UUID, recent: int = 10, replaced: set[UUID] = frozenset()) -> dict:
+    """Topics and kinds of mistakes that keep coming back, without those of
+    the `replaced` papers. Topics are ranked by their mistakes with older ones
+    counting less (G 7.2: half as much after HALF_LIFE_DAYS); the plain count
+    is shown too."""
     rows = db.query(ExamMistake).filter(ExamMistake.user_id == user_id).order_by(ExamMistake.created_at.desc()).all()
-    by_topic: dict[str, list[ExamMistake]] = defaultdict(list)
-    for row in rows:
-        by_topic[topic_key(row.topic)].append(row)
+    rows = [row for row in rows if row.submission_id not in replaced]
     now = datetime.utcnow()
     topics = sorted((
         {
-            "topic": _name(items),
+            "topic": name,
+            "parts": parts,
             "count": len(items),
             "weight": round(_weight(items, now), 3),
             "papers": len({item.submission_id for item in items}),
             "last_at": items[0].created_at,
             "error_types": dict(Counter(item.error_type for item in items).most_common()),
         }
-        for items in by_topic.values()
+        for name, items, parts in _grouped(rows)
     ), key=lambda item: (-item["weight"], -item["count"], -item["last_at"].timestamp()))
     return {
         "total": len(rows),
@@ -163,12 +253,13 @@ def mistakes_summary(db, user_id: UUID, recent: int = 10) -> dict:
     }
 
 
-def paper_mistakes(db, user_id: UUID, submission_id: UUID) -> list[dict]:
+def paper_mistakes(db, user_id: UUID, submission_id: UUID, replaced: set[UUID] = frozenset()) -> list[dict]:
     """P1: the mistakes found in one paper, each with how many times the
-    learner has got its topic wrong in all papers (this one included)."""
+    learner has got its topic wrong in all papers but the `replaced` ones
+    (this one included)."""
     rows = db.query(ExamMistake).filter(ExamMistake.user_id == user_id).all()
-    counts = Counter(topic_key(row.topic) for row in rows)
+    rows = [row for row in rows if row.submission_id not in replaced]
     return [{
-        "question_id": row.question_id, "topic": row.topic, "error_type": row.error_type,
-        "summary": row.summary, "times": counts[topic_key(row.topic)],
-    } for row in rows if row.submission_id == submission_id]
+        "question_id": row.question_id, "topic": name, "error_type": row.error_type,
+        "summary": row.summary, "times": len(items),
+    } for name, items, _ in _grouped(rows) for row in items if row.submission_id == submission_id]

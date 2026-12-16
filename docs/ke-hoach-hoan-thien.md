@@ -219,3 +219,15 @@ Lý do: bài Hóa 35 câu app đọc đúng 12–13 dấu khoanh; gpt-6.2-sol nh
       - Sau lượt đo này mới sửa: SymPy giữ oan câu làm tròn / "mệnh đề nào sai"; giải theo nhóm 20 câu và hỏi lại câu sót → CHƯA đo lại bằng AI thật
       - Thêm ngoài dự kiến: lấy câu hỏi thẳng từ bản đọc, bỏ lượt gọi AI tách câu (gpt-4o đổi số câu, chép sai phương án)
 - [x] V8 Owner duyệt; commit 9723007, push, Render đã chạy bản mới, frontend f04220ef (15/12)
+
+## Plan W — Lỗi hay gặp: đếm đúng, dễ đọc (owner duyệt 15/12/2026)
+
+Lý do: 44 lỗi trên trang thì 41 là một đề Hóa nộp 3 lần; chủ đề vụn (15 chủ đề); hầu hết ghi "Hiểu sai kiến thức".
+- [x] W1 Nộp lại cùng một đề: chỉ tính lần chấm mới nhất (`replaced_papers`; cùng đề = từ 50% số câu trùng chữ và số)
+- [x] W2 Xóa bài đã nộp (`DELETE /exams/submissions/{id}`: ảnh, kết quả, lỗi; nút thùng rác có hỏi lại)
+- [x] W3 AI gắn lỗi được thấy phương án, lựa chọn, đáp án (chỉ bài chấm sau này; chưa đo bằng AI thật)
+- [x] W4 Gộp chủ đề cùng phần đầu ("Số oxi hóa": hợp chất, CaH₂)
+- [x] W5 Vẽ công thức ở trang Lỗi hay gặp và dòng nhắc trong kết quả
+- [x] W6 Không chọn sẵn môn khi tạo quiz; hiện 5 chủ đề + "Xem thêm"
+- [x] W7 pytest 641 đạt + 1 bỏ qua, tsc, eslint 0 lỗi, build; bộ mistakes, grading, onpaper, confirm, poll, home, layer: 0 lỗi
+- [ ] W8 Owner duyệt đưa lên web (backend trước, frontend sau)

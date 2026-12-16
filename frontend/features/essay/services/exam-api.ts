@@ -95,7 +95,7 @@ export interface MistakesSummary {
   total: number;
   error_types: { type: string; label: string; count: number }[];
   /** Ranked by `weight`: mistakes counted less as they get older (G 7.2). */
-  topics: { topic: string; count: number; weight: number; papers: number; last_at: string; error_types: Record<string, number> }[];
+  topics: { topic: string; /** Parts of the topic that went wrong, most often first. */ parts?: string[]; count: number; weight: number; papers: number; last_at: string; error_types: Record<string, number> }[];
   recent: { submission_id: string; question_id: string; topic: string; error_type: string; summary: string; created_at: string }[];
 }
 
@@ -152,6 +152,8 @@ export const examApi = {
     return requireExamApi(httpClient.post<Submission>("/exams/submissions", form));
   },
   submission: (id: string) => httpClient.get<Submission>(submissionPath(id)),
+  /** The paper with its photos and its mistakes. */
+  remove: (id: string) => httpClient.delete<unknown>(submissionPath(id)),
   paperMistakes: (id: string) => httpClient.get<PaperMistakes>(`${submissionPath(id)}/mistakes`),
   regradePersonal: (submission: Submission) => requireExamApi(
     httpClient.post<Submission>(`${submissionPath(submission.id)}/regrade`, { revision: submission.revision }),

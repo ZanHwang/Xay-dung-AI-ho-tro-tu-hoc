@@ -17,7 +17,8 @@ from app.schemas.exam import (
     SubmissionSummary,
 )
 from app.models.exam_key_cache import ExamKeyCache
-from app.services.exam_mistakes import known_topics, mistakes_summary, paper_mistakes, save_mistakes, tag_mistakes
+from app.models.exam_mistake import ExamMistake
+from app.services.exam_mistakes import known_topics, mistakes_summary, paper_mistakes, replaced_papers, save_mistakes, tag_mistakes
 from app.schemas.exam import GradingKey
 from app.services.exam_grading import (
     KEY_CACHE, analyze_submission, fix_reading, ocr_version, read_submission, recoverable_choice_marks,
@@ -375,11 +376,26 @@ class ExamService:
 
     def mistakes(self, user: User) -> dict:
         """Topics and kinds of mistakes that keep coming back (G5)."""
-        return mistakes_summary(self.db, user.id)
+        return mistakes_summary(self.db, user.id, replaced=replaced_papers(self.db, user.id))
 
     def paper_mistakes(self, submission_id: UUID, user: User) -> dict:
         self._own_submission(submission_id, user)
-        return {"ready": submission_id not in _tagging, "items": paper_mistakes(self.db, user.id, submission_id)}
+        replaced = replaced_papers(self.db, user.id, keep=submission_id)
+        return {"ready": submission_id not in _tagging, "items": paper_mistakes(self.db, user.id, submission_id, replaced)}
+
+    async def delete(self, submission_id: UUID, user: User) -> None:
+        """A paper with its files and mistakes. A grading still running finds
+        no row to write to and stops there."""
+        user_id = user.id
+        await run_in_threadpool(self._delete_rows, submission_id, user)
+        await self._drop_files(user_id, submission_id)
+
+    def _delete_rows(self, submission_id: UUID, user: User) -> None:
+        row = self._own_submission(submission_id, user)
+        self.db.query(ExamMistake).filter(ExamMistake.submission_id == submission_id).delete()
+        self.db.query(ExamFile).filter(ExamFile.submission_id == submission_id).delete()
+        self.db.delete(row)
+        self.db.commit()
 
     def personal_history(self, user: User) -> list[SubmissionSummary]:
         rows = self.db.query(ExamSubmission).filter_by(user_id=user.id)

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { History } from "lucide-react";
 import { subjectApi } from "@/features/subjects/services/subject-api";
 import type { Subject } from "@/features/subjects/types";
+import { MathText } from "@/features/tutor/components/math-text";
 import type { PaperMistake } from "../services/exam-api";
 import { PracticeTopic } from "./mistakes-panel";
 
@@ -24,10 +25,10 @@ export function TopicHint({ mistake, subjects }: { mistake: PaperMistake; subjec
   if (mistake.times < 2) return null;
   return (
     <div className="banner banner-info space-y-2" role="note">
-      <p className="flex items-center gap-2 text-sm">
+      <div className="flex items-center gap-2 text-sm">
         <History className="size-4 shrink-0" aria-hidden />
-        <span>Bạn đã sai chủ đề <b>{mistake.topic}</b> {mistake.times} lần.</span>
-      </p>
+        <MathText>{`Bạn đã sai chủ đề “${mistake.topic}” ${mistake.times} lần.`}</MathText>
+      </div>
       <PracticeTopic topic={mistake.topic} subjects={subjects} />
     </div>
   );

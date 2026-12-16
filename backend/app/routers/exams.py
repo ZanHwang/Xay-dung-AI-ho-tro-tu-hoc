@@ -71,6 +71,13 @@ def submission(
     return service.submission(submission_id, user)
 
 
+@router.delete("/exams/submissions/{submission_id}", status_code=204)
+async def delete_submission(
+    submission_id: UUID, user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service),
+):
+    await service.delete(submission_id, user)
+
+
 @router.get("/exams/submissions/{submission_id}/mistakes")
 def submission_mistakes(
     submission_id: UUID, user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service),

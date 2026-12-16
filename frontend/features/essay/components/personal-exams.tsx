@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowLeft, Loader2, PencilLine, Plus, RefreshCw, ScanText, Sparkles } from "lucide-react";
+import { ArrowLeft, Loader2, PencilLine, Plus, RefreshCw, ScanText, Sparkles, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ConfirmReadings, pagesToConfirm } from "./exam-confirm";
 import { ExamFilePicker } from "./exam-files";
 import { ExamResult, ExamStatus } from "./exam-result";
@@ -75,6 +76,8 @@ export function PersonalExams() {
   const [listError, setListError] = useState("");
   const [historyError, setHistoryError] = useState("");
   const [retryError, setRetryError] = useState("");
+  const [deleting, setDeleting] = useState<SubmissionSummary | null>(null);
+  const [removing, setRemoving] = useState(false);
   // The check opens by itself once per paper, when its reading has just finished.
   const opened = useRef(new Set<string>());
 
@@ -161,6 +164,21 @@ export function PersonalExams() {
     setResult(submission);
     setRetryError("");
     setShowing(true);
+  }
+
+  async function remove(item: SubmissionSummary) {
+    setRemoving(true);
+    setListError("");
+    try {
+      await examApi.remove(item.id);
+      setHistory((previous) => previous?.filter((saved) => saved.id !== item.id) ?? null);
+      setResult((current) => current?.id === item.id ? null : current);
+    } catch (err) {
+      setListError(err instanceof Error ? err.message : "Chưa xóa được bài này.");
+    } finally {
+      setRemoving(false);
+      setDeleting(null);
+    }
   }
 
   async function regrade(submission: Submission) {
@@ -300,11 +318,34 @@ export function PersonalExams() {
                     {loading ? "Đang mở…" : "Xem kết quả"}
                   </Button>
                 )}
+                <Button
+                  type="button" variant="ghost" size="icon" disabled={!!opening}
+                  aria-label={`Xóa bài ${when(item.created_at)}`} title="Xóa bài" onClick={() => setDeleting(item)}
+                >
+                  <Trash2 aria-hidden />
+                </Button>
               </li>
             );
           })}
         </ul>
       </section>
+      <Dialog open={deleting !== null} onOpenChange={(open) => { if (!open && !removing) setDeleting(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Xóa bài đã nộp?</DialogTitle>
+            <DialogDescription>
+              Bài nộp {deleting ? when(deleting.created_at) : ""}, ảnh, kết quả chấm và các lỗi đã ghi từ bài này sẽ bị xóa.
+              Hành động này không thể hoàn tác.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="ghost" disabled={removing} onClick={() => setDeleting(null)}>Hủy</Button>
+            <Button variant="destructive" disabled={removing} onClick={() => { if (deleting) void remove(deleting); }}>
+              {removing ? "Đang xóa…" : "Xóa bài"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {checkLayer}
     </div>
   );

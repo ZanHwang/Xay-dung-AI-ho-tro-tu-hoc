@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from app.ai import llm
 from app.install_exam_schema import install_exam_schema
-from app.schemas.exam import AnalysisOut, Question, QuestionGrade
+from app.schemas.exam import AnalysisOut, Question, QuestionGrade, RecognizedAnswer
 from app.services import exam_grading
 from app.services.exam_mistakes import tag_mistakes
 from tests.test_exams import account, exam_db, model_response, uploads  # noqa: F401 - exam_db is a fixture
@@ -166,3 +166,101 @@ def test_recent_mistakes_rank_above_more_numerous_old_ones():
     assert 1.9 < summary["topics"][0]["weight"] < 2 and summary["topics"][1]["weight"] < 0.2
     # the tagger is offered one name per topic
     assert sorted(known_topics(FakeDb(rows), None)) == ["Lượng giác", "tích phân: diện tích"]
+
+
+def test_parts_of_one_topic_are_one_entry():
+    from datetime import datetime, timedelta
+    from app.services.exam_mistakes import mistakes_summary
+    now = datetime.utcnow()
+    names = ["Số oxi hóa - hợp chất", "Số oxi hóa - hợp chất", "Số oxi hóa - CaH$_2$", "Phản ứng oxi hóa - khử", "TF-IDF - tính toán IDF"]
+    rows = _mistakes([(name, now - timedelta(minutes=i)) for i, name in enumerate(names)])
+    topics = mistakes_summary(FakeDb(rows), None)["topics"]
+    assert [(t["topic"], t["count"], t["parts"]) for t in topics] == [
+        ("Số oxi hóa", 3, ["hợp chất", "CaH$_2$"]), ("Phản ứng oxi hóa - khử", 1, []), ("TF-IDF - tính toán IDF", 1, []),
+    ]
+
+
+def test_the_tagger_sees_the_options_and_what_was_picked(monkeypatch):
+    asked = []
+    monkeypatch.setattr(llm.llm_manager, "generate", tagger(json.dumps({"mistakes": []}), asked))
+    question = Question(id="1", prompt="Số oxi hóa của Fe trong Fe2O3 là", max_points=Decimal(1), options={"A": "+3", "B": "3+"})
+    missed = QuestionGrade(id="1", points=Decimal(0), max_points=Decimal(1), correct_options=["A"],
+                           feedback="Lựa chọn của bạn không khớp đáp án.", correction="+3", source="ai")
+    answer = RecognizedAnswer(id="1", status="answered", selected_options=["B"], evidence="khoanh B")
+    asyncio.run(tag_mistakes(AnalysisOut(questions=[question], answers=[answer], grades=[missed])))
+    data, = json.loads(asked[0][0].split("Dữ liệu:\n")[1])
+    assert data["options"] == {"A": "+3", "B": "3+"} and data["chosen"] == ["B"] and data["right"] == ["A"]
+    assert data["blank"] is False and "feedback" not in data
+
+
+def _paper(db, user_id, prompts, days_ago, wrong, state="graded"):
+    """A graded paper whose questions `wrong` (by number) were missed."""
+    from datetime import datetime, timedelta
+    from uuid import uuid4
+    from app.models.exam import ExamSubmission
+    from app.models.exam_mistake import ExamMistake
+    at = datetime.utcnow() - timedelta(days=days_ago)
+    paper = AnalysisOut(
+        state=state, questions=[Question(id=str(n), prompt=text, max_points=Decimal(5)) for n, text in enumerate(prompts, 1)],
+        grades=[grade(str(n), 0 if n in wrong else 5) for n in range(1, len(prompts) + 1)] if state == "graded" else [],
+    )
+    row = ExamSubmission(id=uuid4(), user_id=user_id, title="Bài", analysis=paper.model_dump_json(), created_at=at)
+    db.add(row)
+    db.add_all(ExamMistake(user_id=user_id, submission_id=row.id, question_id=str(n), topic="Số oxi hóa",
+                           error_type="khai_niem", created_at=at) for n in wrong)
+    return row.id
+
+
+CHEMISTRY = ["Số oxi hóa của lưu huỳnh trong $H_2SO_4$ là", "Số oxi hóa của carbon trong $CH_4$ là",
+             "Chất nhường electron được gọi là", "Dấu hiệu nhận biết phản ứng oxi hóa khử là"]
+# the same paper, read a little differently
+CHEMISTRY_AGAIN = ["Số oxi hoá của lưu huỳnh trong hợp chất $\\mathrm{H_2SO_4}$ là", "Số oxi hóa của carbon trong CH₄ là",
+                   "Chất nhường electron được gọi là", "Dấu hiệu để nhận biết phản ứng oxi hóa khử là"]
+OTHER = ["Số oxi hóa của nitrogen trong $HNO_3$ là", "Tính đạo hàm của $x^5$", "Chất nhận proton được gọi là"]
+
+
+def test_a_paper_handed_in_again_counts_once_with_its_latest_grading(exam_db):
+    from sqlalchemy.orm import Session
+    engine, client = exam_db
+    install_exam_schema(engine)
+    user_id, auth = account(engine, "Học sinh")
+    with Session(engine) as db:
+        old = _paper(db, user_id, CHEMISTRY, 9, [1, 2, 3])
+        _paper(db, user_id, OTHER, 5, [1])
+        new = _paper(db, user_id, CHEMISTRY_AGAIN, 1, [2])
+        _paper(db, user_id, CHEMISTRY, 0, [], state="failed")  # not graded: takes nobody's place
+        db.commit()
+    summary = client.get("/api/exams/mistakes", headers=auth).json()
+    assert summary["total"] == 2 and {r["submission_id"] for r in summary["recent"]} > {str(new)}
+    assert summary["topics"][0]["count"] == 2 and summary["topics"][0]["papers"] == 2
+    # opened by itself, an older version still shows its own mistakes - not added to the newer ones
+    items = client.get(f"/api/exams/submissions/{old}/mistakes", headers=auth).json()["items"]
+    assert [item["times"] for item in items] == [4, 4, 4]
+
+
+def test_a_paper_is_deleted_with_its_files_and_mistakes(exam_db, monkeypatch):
+    from sqlalchemy.orm import Session
+    from app.models.exam import ExamFile, ExamSubmission
+    from app.models.exam_mistake import ExamMistake
+    from app.services import exam_service
+    engine, client = exam_db
+    install_exam_schema(engine)
+    _, auth = account(engine, "Học sinh")
+    _, stranger = account(engine, "Người khác")
+    monkeypatch.setattr(exam_grading, "exam_json", model_response())
+    monkeypatch.setattr(llm.llm_manager, "generate", tagger(json.dumps({"mistakes": [
+        {"id": "2", "topic": "Phương trình", "error_type": "tinh_toan"}]})))
+    dropped = []
+
+    async def delete_prefix(prefix):
+        dropped.append(prefix)
+    paper, other = (client.post("/api/exams/submissions", files=uploads(), headers=auth).json()["id"] for _ in range(2))
+    monkeypatch.setattr(exam_service.storage, "delete_prefix", delete_prefix)
+    assert client.delete(f"/api/exams/submissions/{paper}", headers=stranger).status_code == 404 and not dropped
+    assert client.delete(f"/api/exams/submissions/{paper}", headers=auth).status_code == 204
+    assert len(dropped) == 1 and paper in dropped[0]
+    assert [item["id"] for item in client.get("/api/exams/history", headers=auth).json()] == [other]
+    with Session(engine) as db:
+        assert db.query(ExamSubmission).count() == 1
+        assert {str(f.submission_id) for f in db.query(ExamFile)} == {other} == {str(m.submission_id) for m in db.query(ExamMistake)}
+    assert client.delete(f"/api/exams/submissions/{paper}", headers=auth).status_code == 404
