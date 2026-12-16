@@ -140,7 +140,7 @@ export function LearningWorkspace({ user, onLogout }: { user: UserProfile; onLog
             />
           ) : null}
           {workspace.activePage === "settings" ? <SettingsPage profile={user} /> : null}
-          {workspace.activePage === "essay" ? <EssayPage /> : null}
+          {workspace.activePage === "essay" ? <EssayPage quizzes={quizzes} onViewQuiz={overlay.open} /> : null}
           {workspace.activePage === "dashboard" || workspace.activePage === "subjects" ? <DeskStrip /> : null}
         </main>
       </div>

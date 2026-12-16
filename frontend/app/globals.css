@@ -834,6 +834,10 @@ textarea.input { min-height: 96px; resize: vertical; }
 .answer.wrong { border-color: var(--error); background: var(--error-soft); }
 .answer.wrong .key { background: var(--error); color: #fff; }
 .answer-note { flex: none; align-self: center; font-size: 14px; font-weight: 800; }
+/* Chấm bài > Câu cần làm lại */
+.redo-list { display: flex; flex-direction: column; gap: 22px; max-width: 820px; }
+.redo-list h2 { font-size: 24px; }
+.redo-list > .meta { margin-top: -14px; }
 .q-card .quote { background: #FFF6C9; }
 .answer.right .answer-note { color: var(--accent-strong); }
 .answer.wrong .answer-note { color: var(--error); }

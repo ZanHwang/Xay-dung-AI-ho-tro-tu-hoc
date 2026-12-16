@@ -230,4 +230,15 @@ Lý do: 44 lỗi trên trang thì 41 là một đề Hóa nộp 3 lần; chủ �
 - [x] W5 Vẽ công thức ở trang Lỗi hay gặp và dòng nhắc trong kết quả
 - [x] W6 Không chọn sẵn môn khi tạo quiz; hiện 5 chủ đề + "Xem thêm"
 - [x] W7 pytest 641 đạt + 1 bỏ qua, tsc, eslint 0 lỗi, build; bộ mistakes, grading, onpaper, confirm, poll, home, layer: 0 lỗi
-- [ ] W8 Owner duyệt đưa lên web (backend trước, frontend sau)
+- [x] W8 Owner duyệt đưa lên web (backend trước, frontend sau) — xong 16/12/2026: commit a57c78e, frontend 0c7ec992
+
+## Plan X — "Câu cần làm lại" thay trang Lỗi hay gặp (owner duyệt 16/12/2026)
+
+Lý do: owner dùng thử thấy khó hiểu, không biết làm gì: trang là bảng thống kê, không có đề, đáp án, không có điểm kết thúc.
+- [x] X1 API `GET /exams/mistakes` trả đề, phương án, lựa chọn cũ, đáp án, lời giải từng câu; `PUT /exams/mistakes/{id}` ghi đã sửa / đã hiểu / bỏ
+- [x] X2 Cột `exam_mistakes.done` + script `app/migrate_exam_mistakes.py` (CHƯA chạy trên Neon; phải chạy TRƯỚC khi push)
+- [x] X3 Trang mới: làm lại từng câu tại chỗ, không gọi AI; bỏ khung loại lỗi, Gần đây, nhãn vàng
+- [x] X4 Quiz luyện thêm: nói rõ câu hỏi lấy từ đâu, nút "Làm ngay" mở thẳng quiz
+- [x] X5 AI gắn chủ đề theo nhóm 15 câu (một nhóm hỏng không mất cả bài)
+- [x] X6 pytest 644 đạt + 1 bỏ qua, unit 78, tsc, eslint 0 lỗi, build; bộ mistakes, grading, onpaper, confirm, poll, home, layer, path: 0 lỗi; thử trên dữ liệu thật (chỉ đọc)
+- [ ] X7 Owner duyệt: thêm cột trên Neon → commit, push → đợi Render → frontend

@@ -90,13 +90,27 @@ export interface PageReading {
   confirmed?: boolean;
 }
 
-/** Topics and kinds of mistakes from the learner's graded papers (G5). */
-export interface MistakesSummary {
-  total: number;
-  error_types: { type: string; label: string; count: number }[];
-  /** Ranked by `weight`: mistakes counted less as they get older (G 7.2). */
-  topics: { topic: string; /** Parts of the topic that went wrong, most often first. */ parts?: string[]; count: number; weight: number; papers: number; last_at: string; error_types: Record<string, number> }[];
-  recent: { submission_id: string; question_id: string; topic: string; error_type: string; summary: string; created_at: string }[];
+/** What the learner did with a missed question: answered it right, understood the solution (written), or left it out. */
+export type MistakeDone = "right" | "understood" | "skipped";
+
+/** A missed question with all that is needed to do it again. */
+export interface QuestionToRedo {
+  id: string; question_id: string; submission_id: string; handed_in_at: string;
+  prompt: string; options: Record<string, string>;
+  /** More than one option is right. */
+  several: boolean;
+  right: string[]; solution: string; feedback: string;
+  /** The AI is not sure of the right answer. */
+  unsure: boolean;
+  /** What was answered in the paper. */
+  blank: boolean; picked: string[]; answer: string;
+}
+
+/** "Câu cần làm lại": the topic to work on first on top. */
+export interface QuestionsToRedo {
+  left: number;
+  fixed: number;
+  topics: { topic: string; questions: QuestionToRedo[] }[];
 }
 
 /** P1: a mistake of one paper and how many times its topic went wrong in all papers. */
@@ -141,7 +155,9 @@ async function requireExamApi<T>(request: Promise<T>): Promise<T> {
 
 export const examApi = {
   history: () => requireExamApi(httpClient.get<SubmissionSummary[]>("/exams/history")),
-  mistakes: () => requireExamApi(httpClient.get<MistakesSummary>("/exams/mistakes")),
+  mistakes: () => requireExamApi(httpClient.get<QuestionsToRedo>("/exams/mistakes")),
+  /** null puts the question back on the list. */
+  markMistake: (id: string, done: MistakeDone | null) => httpClient.put<unknown>(`/exams/mistakes/${id}`, { done }),
   /** Separate question paper and work, or (`combined`) work done on the paper itself. */
   async personal(exam: File[], answer: File[], official: File[], combined: File[] = []) {
     const form = new FormData();

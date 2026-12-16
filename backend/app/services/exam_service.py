@@ -18,7 +18,9 @@ from app.schemas.exam import (
 )
 from app.models.exam_key_cache import ExamKeyCache
 from app.models.exam_mistake import ExamMistake
-from app.services.exam_mistakes import known_topics, mistakes_summary, paper_mistakes, replaced_papers, save_mistakes, tag_mistakes
+from app.services.exam_mistakes import (
+    graded_papers, known_topics, paper_mistakes, questions_to_redo, replaced_papers, save_mistakes, tag_mistakes,
+)
 from app.schemas.exam import GradingKey
 from app.services.exam_grading import (
     KEY_CACHE, analyze_submission, fix_reading, ocr_version, read_submission, recoverable_choice_marks,
@@ -375,12 +377,19 @@ class ExamService:
             pass  # an orphan file costs a little storage, never a wrong result
 
     def mistakes(self, user: User) -> dict:
-        """Topics and kinds of mistakes that keep coming back (G5)."""
-        return mistakes_summary(self.db, user.id, replaced=replaced_papers(self.db, user.id))
+        """The missed questions to do again, by topic."""
+        return questions_to_redo(self.db, user.id)
+
+    def mark_mistake(self, mistake_id: UUID, user: User, done: str | None) -> None:
+        row = self.db.get(ExamMistake, mistake_id)
+        if row is None or row.user_id != user.id:
+            raise HTTPException(404, "Câu này không còn trong danh sách (bài vừa được chấm lại hoặc đã xóa). Hãy tải lại trang.")
+        row.done = done
+        self.db.commit()
 
     def paper_mistakes(self, submission_id: UUID, user: User) -> dict:
         self._own_submission(submission_id, user)
-        replaced = replaced_papers(self.db, user.id, keep=submission_id)
+        replaced = replaced_papers(graded_papers(self.db, user.id), keep=submission_id)
         return {"ready": submission_id not in _tagging, "items": paper_mistakes(self.db, user.id, submission_id, replaced)}
 
     async def delete(self, submission_id: UUID, user: User) -> None:

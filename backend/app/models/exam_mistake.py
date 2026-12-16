@@ -22,4 +22,8 @@ class ExamMistake(Base):
     topic = Column(String(120), nullable=False)
     error_type = Column(String(20), nullable=False)
     summary = Column(Text, nullable=False, default="")
+    # What the learner did with it in "Câu cần làm lại": "right" (answered
+    # right), "understood" (a written one), "skipped"; NULL = still to do.
+    # Added to an existing database by app/migrate_exam_mistakes.py.
+    done = Column(String(12), nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)

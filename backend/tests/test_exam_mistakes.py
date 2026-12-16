@@ -64,19 +64,101 @@ def test_a_graded_paper_keeps_its_mistakes_and_regrading_replaces_them(exam_db, 
         {"id": "2", "topic": "Phương trình bậc nhất", "error_type": "thieu_buoc", "summary": "Thiếu bước thử lại."}]})))
     body = client.post("/api/exams/submissions", files=uploads(), headers=auth).json()
     assert any(Decimal(g["points"]) < Decimal(g["max_points"]) for g in body["analysis"]["grades"])
-    summary = client.get("/api/exams/mistakes", headers=auth).json()
-    assert summary["total"] == 1
-    topic, = summary["topics"]
-    assert topic["topic"] == "Phương trình bậc nhất" and topic["count"] == 1 and topic["error_types"] == {"thieu_buoc": 1}
-    assert summary["error_types"][0]["label"] == "Thiếu bước, thiếu ý"
-    assert summary["recent"][0]["summary"] == "Thiếu bước thử lại."
-    assert client.get("/api/exams/mistakes", headers=stranger).json()["total"] == 0
-    # graded again: the paper's mistakes are replaced, not added
+    todo = client.get("/api/exams/mistakes", headers=auth).json()
+    assert (todo["left"], todo["fixed"]) == (1, 0)
+    topic, = todo["topics"]
+    question, = topic["questions"]
+    asked = next(q for q in body["analysis"]["questions"] if q["id"] == "2")
+    graded = next(g for g in body["analysis"]["grades"] if g["id"] == "2")
+    assert topic["topic"] == "Phương trình bậc nhất" and question["question_id"] == "2"
+    assert question["prompt"] == asked["prompt"] and question["solution"] == graded["correction"]
+    assert client.get("/api/exams/mistakes", headers=stranger).json() == {"left": 0, "fixed": 0, "topics": []}
+    # dealt with: off the list, counted - and only its owner can say so
+    mark = lambda done, who=auth: client.put(f"/api/exams/mistakes/{question['id']}", json={"done": done}, headers=who).status_code
+    assert mark("understood", stranger) == 404 and mark("bịa") == 422
+    assert mark("understood") == 204
+    assert client.get("/api/exams/mistakes", headers=auth).json() == {"left": 0, "fixed": 1, "topics": []}
+    assert mark("skipped") == 204
+    assert client.get("/api/exams/mistakes", headers=auth).json() == {"left": 0, "fixed": 0, "topics": []}
+    # graded again: the paper's mistakes are replaced, not added; a skipped question stays skipped
     page = next(p for p in body["analysis"]["pages"] if p["role"] == "answer")
     again = client.post(f"/api/exams/submissions/{body['id']}/confirm-pages", headers=auth, json={
         "revision": body["revision"], "pages": [{"role": "answer", "file": page["file"], "page": page["page"], "text": page["text"]}]})
     assert again.status_code == 200, again.text
-    assert client.get("/api/exams/mistakes", headers=auth).json()["total"] == 1
+    assert client.get("/api/exams/mistakes", headers=auth).json()["left"] == 0
+    question["id"] = _only_mistake(engine)
+    assert mark(None) == 204
+    assert client.get("/api/exams/mistakes", headers=auth).json()["left"] == 1
+
+
+def _only_mistake(engine) -> str:
+    from sqlalchemy.orm import Session
+    from app.models.exam_mistake import ExamMistake
+    with Session(engine) as db:
+        return str(db.query(ExamMistake).one().id)
+
+
+def test_many_mistakes_are_tagged_in_groups_and_one_lost_answer_loses_only_its_group(monkeypatch):
+    asked = []
+
+    async def generate(prompt, **kwargs):
+        asked.append(prompt)
+        if len(asked) == 2:
+            return '{"mistakes": [{"id": "16", "topic": "cắt ng'  # cut off at max_tokens
+        ids = [item["id"] for item in json.loads(prompt.split("Dữ liệu:\n")[1])]
+        return json.dumps({"mistakes": [{"id": i, "topic": "Đạo hàm", "error_type": "khac"} for i in ids]})
+
+    monkeypatch.setattr(llm.llm_manager, "generate", generate)
+    many = [str(n) for n in range(1, 36)]
+    paper = AnalysisOut(questions=[Question(id=q, prompt=f"Câu {q}", max_points=Decimal(5)) for q in many],
+                        grades=[grade(q, 0) for q in many])
+    tagged = asyncio.run(tag_mistakes(paper))
+    assert len(asked) == 3 and [t.id for t in tagged] == many[:15] + many[30:]
+    assert "dùng lại" not in asked[0] and "Đạo hàm" in asked[2]  # later groups reuse the names already given
+
+
+def test_a_choice_question_comes_with_what_is_needed_to_do_it_again(exam_db):
+    from datetime import datetime
+    from uuid import uuid4
+    from sqlalchemy.orm import Session
+    from app.models.exam import ExamSubmission
+    from app.models.exam_mistake import ExamMistake
+    engine, client = exam_db
+    install_exam_schema(engine)
+    user_id, auth = account(engine, "Học sinh")
+    options = {"A": "+3", "B": "+4"}
+    paper = AnalysisOut(
+        state="graded",
+        questions=[Question(id=i, prompt=f"Câu hỏi {i}", max_points=Decimal(1), options=options) for i in ("16", "17", "18")],
+        answers=[RecognizedAnswer(id="16", status="answered", selected_options=["B"]), RecognizedAnswer(id="17", status="blank")],
+        grades=[QuestionGrade(id=i, points=Decimal(p), max_points=Decimal(1), correct_options=["A"], feedback="Không khớp.",
+                              correction="Vì sao A.", source="ai", confidence="low") for i, p in (("16", 0), ("17", 0), ("18", 1))],
+    )
+    with Session(engine) as db:
+        row = ExamSubmission(id=uuid4(), user_id=user_id, title="Bài", analysis=paper.model_dump_json(), created_at=datetime.utcnow())
+        db.add(row)
+        # 18 is right now and 99 is gone (the paper was graded again): neither is shown
+        db.add_all(ExamMistake(user_id=user_id, submission_id=row.id, question_id=q, topic="Số oxi hóa", error_type="khac")
+                   for q in ("17", "16", "18", "99"))
+        db.commit()
+    todo = client.get("/api/exams/mistakes", headers=auth).json()
+    assert todo["left"] == 2
+    first, second = todo["topics"][0]["questions"]
+    assert (first["question_id"], first["options"], first["picked"], first["right"]) == ("16", options, ["B"], ["A"])
+    assert first["solution"] == "Vì sao A." and first["unsure"] and not first["several"] and not first["blank"]
+    assert second["question_id"] == "17" and second["blank"]
+
+
+def test_the_done_column_is_added_once_and_keeps_the_rows():
+    from sqlalchemy import create_engine, text
+    from app.migrate_exam_mistakes import add_done_column
+    with create_engine("sqlite://").begin() as connection:
+        connection.execute(text("CREATE TABLE exam_mistakes (id INTEGER, topic TEXT)"))
+        connection.execute(text("INSERT INTO exam_mistakes VALUES (1, 'x')"))
+        assert "Chưa có" in add_done_column(connection, apply=False)
+        assert "Đã thêm" in add_done_column(connection, apply=True)
+        assert "Đã có" in add_done_column(connection, apply=True)
+        assert connection.execute(text("SELECT id, topic, done FROM exam_mistakes")).all() == [(1, "x", None)]
 
 
 def test_known_topics_are_offered_for_reuse(monkeypatch):
@@ -157,26 +239,24 @@ class FakeDb:
 def test_recent_mistakes_rank_above_more_numerous_old_ones():
     # G 7.2: 3 mistakes 4 months ago weigh less than 2 this week; counts still shown
     from datetime import datetime, timedelta
-    from app.services.exam_mistakes import known_topics, mistakes_summary
+    from app.services.exam_mistakes import known_topics, ranked_topics
     now = datetime.utcnow()
     rows = _mistakes([("Lượng giác", now - timedelta(days=120))] * 3
                      + [("Tích phân - diện tích", now - timedelta(days=2)), ("tích phân: diện tích", now - timedelta(days=1))])
-    summary = mistakes_summary(FakeDb(rows), None)
-    assert [(t["topic"], t["count"]) for t in summary["topics"]] == [("tích phân: diện tích", 2), ("Lượng giác", 3)]
-    assert 1.9 < summary["topics"][0]["weight"] < 2 and summary["topics"][1]["weight"] < 0.2
+    latest_first = sorted(rows, key=lambda row: row.created_at, reverse=True)
+    assert [(name, len(items)) for name, items in ranked_topics(latest_first)] == [("tích phân: diện tích", 2), ("Lượng giác", 3)]
     # the tagger is offered one name per topic
     assert sorted(known_topics(FakeDb(rows), None)) == ["Lượng giác", "tích phân: diện tích"]
 
 
 def test_parts_of_one_topic_are_one_entry():
     from datetime import datetime, timedelta
-    from app.services.exam_mistakes import mistakes_summary
+    from app.services.exam_mistakes import ranked_topics
     now = datetime.utcnow()
     names = ["Số oxi hóa - hợp chất", "Số oxi hóa - hợp chất", "Số oxi hóa - CaH$_2$", "Phản ứng oxi hóa - khử", "TF-IDF - tính toán IDF"]
     rows = _mistakes([(name, now - timedelta(minutes=i)) for i, name in enumerate(names)])
-    topics = mistakes_summary(FakeDb(rows), None)["topics"]
-    assert [(t["topic"], t["count"], t["parts"]) for t in topics] == [
-        ("Số oxi hóa", 3, ["hợp chất", "CaH$_2$"]), ("Phản ứng oxi hóa - khử", 1, []), ("TF-IDF - tính toán IDF", 1, []),
+    assert [(name, len(items)) for name, items in ranked_topics(rows)] == [
+        ("Số oxi hóa", 3), ("Phản ứng oxi hóa - khử", 1), ("TF-IDF - tính toán IDF", 1),
     ]
 
 
@@ -230,9 +310,10 @@ def test_a_paper_handed_in_again_counts_once_with_its_latest_grading(exam_db):
         new = _paper(db, user_id, CHEMISTRY_AGAIN, 1, [2])
         _paper(db, user_id, CHEMISTRY, 0, [], state="failed")  # not graded: takes nobody's place
         db.commit()
-    summary = client.get("/api/exams/mistakes", headers=auth).json()
-    assert summary["total"] == 2 and {r["submission_id"] for r in summary["recent"]} > {str(new)}
-    assert summary["topics"][0]["count"] == 2 and summary["topics"][0]["papers"] == 2
+    todo = client.get("/api/exams/mistakes", headers=auth).json()
+    questions = todo["topics"][0]["questions"]
+    assert todo["left"] == 2 and len(questions) == 2
+    assert questions[0]["submission_id"] == str(new) and questions[0]["prompt"] == CHEMISTRY_AGAIN[1]
     # opened by itself, an older version still shows its own mistakes - not added to the newer ones
     items = client.get(f"/api/exams/submissions/{old}/mistakes", headers=auth).json()["items"]
     assert [item["times"] for item in items] == [4, 4, 4]

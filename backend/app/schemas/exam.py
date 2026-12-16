@@ -161,6 +161,10 @@ class FixReadingOut(BaseModel):
     text: str
 
 
+class MistakeDoneIn(BaseModel):
+    done: Literal["right", "understood", "skipped"] | None
+
+
 class AnalysisOut(BaseModel):
     # grading: the AI is reading and grading it in the background;
     # awaiting_review: read, waiting for the learner to check the readings;

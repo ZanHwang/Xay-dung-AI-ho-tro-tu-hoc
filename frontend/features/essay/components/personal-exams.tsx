@@ -8,6 +8,7 @@ import { ConfirmReadings, pagesToConfirm } from "./exam-confirm";
 import { ExamFilePicker } from "./exam-files";
 import { ExamResult, ExamStatus } from "./exam-result";
 import { examApi, type Submission, type SubmissionSummary } from "../services/exam-api";
+import { when } from "../services/paper-time";
 import { useGradingWatch } from "../services/use-grading-watch";
 
 type Mode = "on_paper" | "separate";
@@ -40,16 +41,6 @@ const MODES: [Mode, () => React.ReactElement, string, string][] = [
   ["on_paper", OnPaperPicture, "Làm ngay trên đề", "Khoanh / viết trên tờ đề. Mỗi ảnh có cả đề và bài làm."],
   ["separate", SeparatePicture, "Đề và bài làm riêng", "Bài làm trên giấy riêng. Chụp đề và bài làm riêng."],
 ];
-
-function when(created: string): string {
-  const at = new Date(created + (created.endsWith("Z") ? "" : "Z"));
-  const time = at.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
-  const today = new Date();
-  if (at.toDateString() === today.toDateString()) return `Hôm nay ${time}`;
-  // dd/mm written out: vi-VN in Chrome joins day and month with "-"
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(at.getDate())}/${pad(at.getMonth() + 1)} ${time}`;
-}
 
 /**
  * Chấm bài (plan S3, 06/12/2026): "Nộp bài mới" on the left - pick one way of

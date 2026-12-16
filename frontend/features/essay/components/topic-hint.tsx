@@ -6,7 +6,7 @@ import { subjectApi } from "@/features/subjects/services/subject-api";
 import type { Subject } from "@/features/subjects/types";
 import { MathText } from "@/features/tutor/components/math-text";
 import type { PaperMistake } from "../services/exam-api";
-import { PracticeTopic } from "./mistakes-panel";
+import { PracticeTopic } from "./practice-topic";
 
 /** The learner's subjects, loaded once for the "Tạo quiz luyện" buttons. */
 export function useSubjects(enabled: boolean): Subject[] {

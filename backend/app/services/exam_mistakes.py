@@ -1,13 +1,14 @@
 """Personalisation from grading (G5, 02/12/2026): each wrong or partly right
-question gets a topic and a kind of mistake (one cheap AI call per paper);
-the learner sees which topics and kinds of mistakes keep coming back, and can
-make a quiz on a topic."""
+question gets a topic and a kind of mistake (cheap AI calls after the grading);
+the learner does the missed questions again, topic by topic (16/12/2026), and
+can make a quiz on a topic."""
 import json
 import logging
 import re
 import unicodedata
 from collections import Counter, defaultdict
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -31,6 +32,13 @@ ERROR_TYPES = {
 }
 
 
+# ExamMistake.done: the learner put it right ("skipped" is dealt with, not put right)
+FIXED = ("right", "understood")
+
+# The tagger is asked about this many questions at a time: a long answer is cut
+# off at max_tokens and lost, and one lost answer must not lose the whole paper.
+TAGGED_AT_ONCE = 15
+
 # G 7.2: an old mistake counts less in the ranking - half as much after 30 days
 HALF_LIFE_DAYS = 30
 _NOT_WORD = re.compile(r"[\W_]+", re.UNICODE)
@@ -53,33 +61,23 @@ def _name(items) -> str:
 _PART = re.compile(r"\s+[-–—]\s+(?!khử\b)|:\s+", re.IGNORECASE)
 
 
-def _grouped(rows) -> list[tuple[str, list, list[str]]]:
-    """The mistakes by broad topic: (name, mistakes, parts of the topic).
-    Topics with the same beginning become one ("Số oxi hóa - calcium",
-    "Số oxi hóa - nitrogen" -> "Số oxi hóa"); one alone keeps its full name."""
-    split = {}
+def _grouped(rows) -> list[tuple[str, list]]:
+    """The mistakes by broad topic: (name, mistakes). Topics with the same
+    beginning become one ("Số oxi hóa - calcium", "Số oxi hóa - nitrogen" ->
+    "Số oxi hóa"); one alone keeps its full name."""
+    heads = {row.topic: _PART.split(row.topic, maxsplit=1)[0].strip() for row in rows}
     members: dict[str, set[str]] = defaultdict(set)
-    for row in rows:
-        if row.topic not in split:
-            head, *rest = _PART.split(row.topic, maxsplit=1)
-            split[row.topic] = (head.strip(), rest[0].strip() if rest else "")
-            members[topic_key(head)].add(topic_key(row.topic))
+    for topic, head in heads.items():
+        members[topic_key(head)].add(topic_key(topic))
     groups: dict[str, list] = defaultdict(list)
     for row in rows:
-        head = topic_key(split[row.topic][0])
+        head = topic_key(heads[row.topic])
         groups[head if len(members[head]) > 1 else topic_key(row.topic)].append(row)
-    out = []
-    for items in groups.values():
-        if len({topic_key(item.topic) for item in items}) == 1:
-            out.append((_name(items), items, []))
-            continue
-        parts: dict[str, list[str]] = defaultdict(list)
-        for item in items:
-            if part := split[item.topic][1]:
-                parts[topic_key(part)].append(part)
-        ordered = sorted(parts.values(), key=lambda names: -len(names))
-        out.append((Counter(split[item.topic][0] for item in items).most_common(1)[0][0], items, [names[0] for names in ordered]))
-    return out
+    return [
+        (_name(items) if len({topic_key(item.topic) for item in items}) == 1
+         else Counter(heads[item.topic] for item in items).most_common(1)[0][0], items)
+        for items in groups.values()
+    ]
 
 
 def _marks(prompt: str) -> tuple[str, frozenset[str]]:
@@ -105,20 +103,22 @@ def _same_paper(old: list, new: list) -> bool:
     return bool(old) and found >= SAME_PAPER * len(old)
 
 
-def replaced_papers(db, user_id: UUID, keep: UUID | None = None) -> set[UUID]:
+def graded_papers(db, user_id: UUID) -> list[tuple[UUID, datetime, dict]]:
+    """The learner's papers, latest first: (id, handed in at, analysis)."""
+    rows = (db.query(ExamSubmission.id, ExamSubmission.created_at, ExamSubmission.analysis)
+            .filter(ExamSubmission.user_id == user_id).order_by(ExamSubmission.created_at.desc()).all())
+    papers = [(row.id, row.created_at, json.loads(row.analysis)) for row in rows]
+    return [paper for paper in papers if paper[2].get("grades")]
+
+
+def replaced_papers(papers, keep: UUID | None = None) -> set[UUID]:
     """Papers handed in again later (the same questions): only the latest
     grading of a paper counts. `keep` is counted in place of its other versions."""
-    rows = (db.query(ExamSubmission.id, ExamSubmission.analysis).filter(ExamSubmission.user_id == user_id)
-            .order_by(ExamSubmission.created_at.desc()).all())
-    rows.sort(key=lambda row: row.id != keep)  # `keep` first, the others still latest first
     kept, replaced = [], set()
-    for submission_id, raw in rows:
-        analysis = json.loads(raw)
-        if not analysis.get("grades"):
-            continue  # not graded (yet): takes nobody's place
+    for paper_id, _, analysis in sorted(papers, key=lambda paper: paper[0] != keep):  # the others still latest first
         marks = [_marks(question["prompt"]) for question in analysis.get("questions", [])]
         if any(_same_paper(marks, newer) for newer in kept):
-            replaced.add(submission_id)
+            replaced.add(paper_id)
         else:
             kept.append(marks)
     return replaced
@@ -158,9 +158,16 @@ def known_topics(db, user_id: UUID, limit: int = 40) -> list[str]:
 async def tag_mistakes(analysis: AnalysisOut, known: list[str] | None = None) -> list[TaggedMistake]:
     """Topic and kind of mistake of each missed question; [] when there is none
     or the AI cannot say (personalisation must never fail a grading)."""
-    grades = missed(analysis)
-    if not grades:
-        return []
+    grades, known = missed(analysis), list(known or [])
+    out: list[TaggedMistake] = []
+    for start in range(0, len(grades), TAGGED_AT_ONCE):
+        tagged = await _tag_some(analysis, grades[start:start + TAGGED_AT_ONCE], known)
+        out += tagged
+        known += [topic for topic in dict.fromkeys(item.topic for item in tagged) if topic not in known]
+    return out
+
+
+async def _tag_some(analysis: AnalysisOut, grades: list, known: list[str]) -> list[TaggedMistake]:
     questions = {q.id: q for q in analysis.questions}
     answers = {answer.id: answer for answer in analysis.answers}
 
@@ -211,45 +218,69 @@ async def tag_mistakes(analysis: AnalysisOut, known: list[str] | None = None) ->
 
 
 def save_mistakes(db, user_id: UUID, submission_id: UUID, tagged: list[TaggedMistake]) -> None:
-    """The mistakes of one paper, replacing those of an earlier grading of it."""
-    db.query(ExamMistake).filter(ExamMistake.submission_id == submission_id).delete()
+    """The mistakes of one paper, replacing those of an earlier grading of it;
+    what the learner did with a question stays."""
+    earlier = db.query(ExamMistake).filter(ExamMistake.submission_id == submission_id)
+    done = {row.question_id: row.done for row in earlier}
+    earlier.delete()
     db.add_all(ExamMistake(
         user_id=user_id, submission_id=submission_id, question_id=item.id,
-        topic=item.topic, error_type=item.error_type, summary=item.summary,
+        topic=item.topic, error_type=item.error_type, summary=item.summary, done=done.get(item.id),
     ) for item in tagged)
 
 
-def mistakes_summary(db, user_id: UUID, recent: int = 10, replaced: set[UUID] = frozenset()) -> dict:
-    """Topics and kinds of mistakes that keep coming back, without those of
-    the `replaced` papers. Topics are ranked by their mistakes with older ones
-    counting less (G 7.2: half as much after HALF_LIFE_DAYS); the plain count
-    is shown too."""
-    rows = db.query(ExamMistake).filter(ExamMistake.user_id == user_id).order_by(ExamMistake.created_at.desc()).all()
-    rows = [row for row in rows if row.submission_id not in replaced]
+def ranked_topics(rows) -> list[tuple[str, list]]:
+    """The mistakes by topic, the topic to work on first on top: older
+    mistakes count less (G 7.2: half as much after HALF_LIFE_DAYS)."""
     now = datetime.utcnow()
-    topics = sorted((
-        {
-            "topic": name,
-            "parts": parts,
-            "count": len(items),
-            "weight": round(_weight(items, now), 3),
-            "papers": len({item.submission_id for item in items}),
-            "last_at": items[0].created_at,
-            "error_types": dict(Counter(item.error_type for item in items).most_common()),
-        }
-        for name, items, parts in _grouped(rows)
-    ), key=lambda item: (-item["weight"], -item["count"], -item["last_at"].timestamp()))
+    return sorted(_grouped(rows), key=lambda group: (-_weight(group[1], now), -len(group[1])))
+
+
+def _question(row, handed_in: datetime, analysis: dict) -> dict | None:
+    """A missed question with all that is needed to do it again: what was
+    asked, what the learner answered, the right answer and why. None when the
+    paper no longer says it was missed (graded again meanwhile)."""
+    def find(part: str) -> tuple[int, dict]:
+        return next(((n, item) for n, item in enumerate(analysis.get(part, [])) if item["id"] == row.question_id), (0, {}))
+
+    position, question = find("questions")
+    _, grade = find("grades")
+    _, answer = find("answers")
+    if not question or not grade or Decimal(str(grade["points"])) >= Decimal(str(grade["max_points"])):
+        return None
     return {
-        "total": len(rows),
-        "error_types": [
-            {"type": key, "label": ERROR_TYPES.get(key, key), "count": count}
-            for key, count in Counter(row.error_type for row in rows).most_common()
-        ],
-        "topics": topics,
-        "recent": [{
-            "submission_id": row.submission_id, "question_id": row.question_id, "topic": row.topic,
-            "error_type": row.error_type, "summary": row.summary, "created_at": row.created_at,
-        } for row in rows[:recent]],
+        "id": row.id, "question_id": row.question_id, "submission_id": row.submission_id, "handed_in_at": handed_in,
+        "position": position, "prompt": question["prompt"], "options": question.get("options", {}),
+        "several": bool(question.get("allows_multiple_options")) or len(grade.get("correct_options", [])) > 1,
+        "right": grade.get("correct_options", []), "solution": grade["correction"], "feedback": grade["feedback"],
+        "unsure": grade.get("confidence") == "low",
+        "blank": answer.get("status") == "blank", "picked": answer.get("selected_options", []), "answer": answer.get("text", ""),
+    }
+
+
+def questions_to_redo(db, user_id: UUID) -> dict:
+    """"Câu cần làm lại": the missed questions the learner has not dealt with
+    yet, by topic, and how many were put right. A paper handed in again
+    counts once, with its latest grading."""
+    papers = graded_papers(db, user_id)
+    replaced = replaced_papers(papers)
+    current = {paper_id: (at, analysis) for paper_id, at, analysis in papers if paper_id not in replaced}
+    rows = db.query(ExamMistake).filter(ExamMistake.user_id == user_id).order_by(ExamMistake.created_at.desc()).all()
+    shown = {}
+    for row in rows:
+        if row.submission_id in current and (question := _question(row, *current[row.submission_id])):
+            shown[row.id] = question
+    rows = [row for row in rows if row.id in shown]
+    left = [row for row in rows if row.done is None]
+    return {
+        "left": len(left),
+        "fixed": sum(row.done in FIXED for row in rows),
+        "topics": [{
+            "topic": name,
+            # the latest paper first, its questions in the paper's order
+            "questions": sorted((shown[row.id] for row in items),
+                                key=lambda item: (-item["handed_in_at"].timestamp(), item["position"])),
+        } for name, items in ranked_topics(left)],
     }
 
 
@@ -262,4 +293,4 @@ def paper_mistakes(db, user_id: UUID, submission_id: UUID, replaced: set[UUID] =
     return [{
         "question_id": row.question_id, "topic": name, "error_type": row.error_type,
         "summary": row.summary, "times": len(items),
-    } for name, items, _ in _grouped(rows) for row in items if row.submission_id == submission_id]
+    } for name, items in _grouped(rows) for row in items if row.submission_id == submission_id]

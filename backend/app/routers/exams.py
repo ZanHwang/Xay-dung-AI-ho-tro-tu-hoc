@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from app.database import get_db
 from app.models import User
 from app.models.exam import ExamSubmission
-from app.schemas.exam import ConfirmPagesIn, FixReadingIn, FixReadingOut, SubmissionOut, SubmissionSummary
+from app.schemas.exam import ConfirmPagesIn, FixReadingIn, FixReadingOut, MistakeDoneIn, SubmissionOut, SubmissionSummary
 from app.services.exam_service import ExamService, file_content
 from app.services.exam_uploads import collect_uploads
 from app.utils.security import get_current_user
@@ -45,8 +45,17 @@ def history(user: User = Depends(get_current_user), service: ExamService = Depen
 
 @router.get("/exams/mistakes")
 def mistakes(user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service)):
-    """Topics and kinds of mistakes found in this learner's graded papers."""
+    """"Câu cần làm lại": the questions missed in this learner's graded papers, by topic."""
     return service.mistakes(user)
+
+
+@router.put("/exams/mistakes/{mistake_id}", status_code=204)
+def mark_mistake(
+    mistake_id: UUID, data: MistakeDoneIn,
+    user: User = Depends(get_current_user), service: ExamService = Depends(get_exam_service),
+):
+    """Done with this question (or, with null, back on the list)."""
+    service.mark_mistake(mistake_id, user, data.done)
 
 
 @router.post("/exams/submissions", response_model=SubmissionOut, status_code=201)

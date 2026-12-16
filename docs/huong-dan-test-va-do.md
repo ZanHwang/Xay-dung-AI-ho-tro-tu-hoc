@@ -21,7 +21,7 @@ Kết quả đo lưu ở `D:\WORKSPACE\do an\ket-qua-do\` (ngoài repo, không c
 | Chấm bài | **Kiểm đáp án bằng SymPy** (câu trắc nghiệm có giá trị tính được) | Lý do trong "Mức chắc chắn" |
 | Chi phí | C2: đọc trang bằng **gpt-4o-mini trước**, trang mini không chắc mới đọc lại bằng gpt-4o | Không thấy (rẻ hơn) |
 | Chi phí | C3: **lưu đáp án AI tự giải theo nội dung câu**, dùng chung mọi người; câu trùng không giải lại | Lần nộp lại nhanh, rẻ hơn |
-| Cá nhân hoá | Tab **"Lỗi hay gặp"**: chủ đề nên ôn, loại lỗi, lỗi gần đây, nút **"Tạo quiz luyện chủ đề này"** | Trang Chấm bài |
+| Cá nhân hoá | Tab **"Câu cần làm lại"**: làm lại từng câu sai theo chủ đề, đúng thì ra khỏi danh sách; **"Luyện thêm chủ đề này bằng quiz mới"** | Trang Chấm bài |
 | Hỏi AI | **Tìm kiếm lai** vector + BM25 (bỏ từ phổ biến), gộp bằng RRF (tắt bằng `RAG_HYBRID=false`); **xếp hạng lại bằng gpt-4o-mini** có sẵn nhưng TẮT (`RAG_RERANK=true` để bật — chỉ bật nếu M10 thấy tốt hơn) | Câu trả lời trích đúng đoạn hơn khi hỏi thuật ngữ hiếm |
 | Quiz | **Lịch ôn theo FSRS-6** (tắt bằng `REVIEW_MODEL=ladder`) + **"Mức nắm chủ đề"** trong tab Quiz của môn | Tab Quiz của môn |
 
@@ -34,7 +34,7 @@ bỏ dòng đầu/chân trang lặp khi xử lý tài liệu; bộ nhớ đệm 
 hình chạy song song; tìm kiếm câu hỏi nối tiếp nhúng 2 câu một lần + gộp RRF; ghép đoạn liền kề khi đưa vào câu trả lời;
 Đọc dùng lại bản tóm tắt cũ (gõ "tóm tắt lại" để làm mới); Lộ trình bỏ phần chồng lấn giữa các đoạn; quiz lọc câu gần
 trùng (cặp tiếng liền nhau + cùng đáp án); lịch ôn FSRS; nén ảnh bài làm lớn ngay trên máy (> 2048 px hoặc > 1,5 MB);
-kết quả chấm hiện trước, gắn lỗi chạy nền; "Lỗi hay gặp" xếp theo lỗi gần đây nặng hơn (nửa đời 30 ngày) và gộp tên
+kết quả chấm hiện trước, gắn lỗi chạy nền; "Câu cần làm lại" xếp theo lỗi gần đây nặng hơn (nửa đời 30 ngày) và gộp tên
 chủ đề chỉ khác dấu câu/hoa-thường; gợi ý "Bạn đã sai chủ đề này N lần" ở kết quả chấm.
 
 **Cờ mới, mặc định TẮT / giữ như cũ — chỉ bật sau khi đo (M18):**
@@ -94,10 +94,11 @@ khung không đổi gì.
 Dùng **tài khoản thứ hai** (hoặc nhờ bạn), nộp lại đúng bộ T3 hoặc T4, xác nhận bản đọc **giống hệt** lần trước. Kỳ vọng:
 chấm xong nhanh hơn rõ (không còn bước tự giải). Kết luận từng câu phải giống lần 1. (Số liệu chính xác: mục 3, M5.)
 
-### T7. Lỗi hay gặp + tạo quiz
-1. Sau T1/T4 (có câu sai): Chấm bài → tab **"Lỗi hay gặp"**.
-2. Phải thấy: chủ đề (ví dụ "Chuyển động biến đổi đều"), số câu, loại lỗi (Tính toán sai / Hiểu sai kiến thức / …), mục "Gần đây".
-3. Chọn một môn của bạn → "Tạo quiz luyện chủ đề này" → thông báo đã tạo; mở môn đó → tab Quiz → có quiz mới đúng chủ đề.
+### T7. Câu cần làm lại + tạo quiz
+1. Sau T1/T4 (có câu sai): Chấm bài → tab **"Câu cần làm lại"**.
+2. Phải thấy: số câu còn lại, từng câu sai theo chủ đề với đủ đề và phương án, chưa lộ đáp án.
+3. Chọn sai → "Kiểm tra": hiện đáp án, lời giải, câu vẫn ở lại. Chọn đúng → số câu còn lại giảm 1, "Đã sửa" tăng 1; tải lại trang thì câu đó không còn.
+4. "Luyện thêm chủ đề này bằng quiz mới" → chọn môn → Tạo quiz → "Làm ngay" mở thẳng quiz (tốn một lượt gọi AI).
 
 ### T8. Hỏi AI — tìm kiếm lai
 Trong một môn có tài liệu PDF: hỏi một câu chứa **thuật ngữ hiếm / tên riêng / mã số** có trong tài liệu (ví dụ tên một định
