@@ -1,4 +1,4 @@
-# Số liệu đo cho báo cáo (chốt 06/12/2026)
+# Số liệu đo cho báo cáo (chốt 06/12/2026, bổ sung 17/12/2026)
 
 Tài liệu tra cứu để viết Chương 4. Chỉ có số, nguồn và hạn chế: phần nhận xét owner tự viết.
 Số mục theo `docs/suon-bao-cao.md`. Thư mục `ket-qua-do\` = `D:\WORKSPACE\do an\ket-qua-do\` (ngoài repo).
@@ -7,10 +7,12 @@ Tổng tiền AI cho các phép đo đợt 04–06/12: khoảng 0,45 USD (không
 
 | Phép đo | Mục | Trạng thái |
 |---|---|---|
-| M16 Kiểm thử phần mềm | 4.4 | xong |
+| M16 Kiểm thử phần mềm | 4.4 | xong (đo lại 16–17/12) |
 | M10 Tìm kiếm RAG, M18b cách chia đoạn | 4.5.2 | xong |
 | M14 Gia sư AI, M18c rerank | 4.5.3, 4.6 | xong |
 | M13 Sinh quiz, kiểm duyệt, xáo đáp án | 4.5.4 | xong |
+| TN05 Phát hiện câu hỏi gần trùng (Jaccard) | 4.5.4b | xong (17/12) |
+| TN06 Kiểm chứng đáp án toán (SymPy) | 4.5.6b | xong (16/12) |
 | M11 Lịch ôn FSRS | 4.5.5 | xong |
 | M15 Cá nhân hoá lỗi hay gặp | 4.5.5 | xong (06/12) |
 | M1, M2, M4 (giả lập), M6, M8, M18d Chấm bài | 4.5.6 | xong (06/12); M7, M18e không đo được (xem 4.5.6) |
@@ -21,17 +23,19 @@ Tổng tiền AI cho các phép đo đợt 04–06/12: khoảng 0,45 USD (không
 
 ---
 
-## 4.4 Kiểm thử phần mềm (M16, đo 06/12)
+## 4.4 Kiểm thử phần mềm (M16, đo lại 16–17/12, bản `bbc4efe` + sửa lỗi dấu trừ ở 4.5.4b)
 
 | Hạng mục | Số liệu |
 |---|---|
-| Test backend (pytest) | 597 đạt, 1 bỏ qua, 0 lỗi (thời gian chạy 152 giây) |
-| Độ phủ code backend (`pytest --cov=app`) | **88%** (6.745 câu lệnh, 808 chưa chạy tới) |
+| Test backend (pytest) | 645 đạt, 1 bỏ qua, 0 lỗi (119 giây) |
+| Độ phủ code backend (`pytest --cov=app`) | **88%** (7.377 câu lệnh, 857 chưa chạy tới; đo ở `bbc4efe`, 644 test, trước khi sửa lỗi dấu trừ) |
 | Test phần nghiên cứu (`backend/research`) | 40 đạt |
-| Test frontend (node test, `*.test.ts/.mjs`) | 68 đạt (13 tệp) |
-| Kiểm tra tĩnh frontend | TypeScript `tsc` 0 lỗi; ESLint 0 lỗi |
-| Bộ bấm thử giao diện (trình duyệt tự động trên bản đóng gói) | 19 bộ, 0 lỗi (đo 04/12, trước khi bỏ trang "Gõ trực tiếp") |
+| Test frontend (node test, `*.test.ts/.mjs`) | 78 đạt (14 tệp) |
+| Kiểm tra tĩnh frontend | TypeScript `tsc` 0 lỗi; ESLint 0 lỗi, 3 cảnh báo; tạo bản dựng đạt |
+| Bộ bấm thử giao diện (trình duyệt tự động trên bản đóng gói, máy chủ giả) | 19 bộ, 534 bước kiểm tra, 0 bước hỏng |
 
+- Nguồn: `ket-qua-do\20261216-kiem-thu-phan-mem.txt`. Lần đo 06/12: 597 test backend, phủ 88%, 68 test frontend.
+- Chưa kiểm tự động trên web thật khi đã đăng nhập.
 - Test dùng SQLite tạm và AI giả: không gọi OpenAI thật, không đụng cơ sở dữ liệu thật.
 - 06/12 sửa một test chập chờn (`test_pdf_pipeline.py`: đọc trang song song, máy chậm làm trang 2 chưa xong khi
   trang 3 báo lỗi) — code app không đổi.
@@ -163,6 +167,30 @@ Toán + Vật lý, 6 đoạn tài liệu × 8 câu = 48 câu, 24 câu bị cài 
 
 ---
 
+## 4.5.4b Phát hiện câu hỏi gần trùng (TN05, đo 16–17/12)
+
+Nguồn: `ket-qua-do\20261216-cau-trung\` (`cap_cau.py` dữ liệu, `ket-qua-truoc-khi-sua.txt`, `ket-qua-sau-khi-sua.txt`,
+`chi-tiet.csv`). Chạy đúng hàm của app (`near_duplicate.py`, ngưỡng 0,3), 0 USD. 60 cặp mới, chốt trước khi chạy, không
+dùng lại 24 cặp hiệu chỉnh: 30 cặp trùng (10 giống hệt, 20 viết lại), 30 cặp khác (15 gần giống, 15 khác nội dung).
+
+| Cách | Bắt được | Loại nhầm | Precision | Recall | F1 |
+|---|---|---|---|---|---|
+| So văn bản giống hệt | 10/30 | 0/30 | 1,000 | 0,333 | 0,500 |
+| Chỉ Jaccard, không xét đáp án | 16/30 | 15/30 | 0,516 | 0,533 | 0,525 |
+| App (Jaccard + đáp án), trước khi sửa | 15/30 | 6/30 | 0,714 | 0,500 | 0,588 |
+| **App, sau khi sửa 17/12** | **15/30** | **5/30** | **0,750** | **0,500** | **0,600** |
+
+- Theo nhóm (sau khi sửa): giống hệt 10/10, viết lại 5/20; loại nhầm 5/15 cặp gần giống, 0/15 cặp khác nội dung.
+- Lỗi tìm ra nhờ phép đo: khi so đáp án app bỏ dấu trừ nên "x = -1" và "x = 1" bị coi là một. Đã sửa, có test.
+  Số "sau khi sửa" đo trên chính bộ đã làm lộ lỗi, nên **số trước khi sửa mới là kết quả độc lập**.
+- 5 cặp còn loại nhầm là câu khác nhau nhưng cùng đáp án (ví dụ số nghiệm của x² - 9 = 0 và x² - 16 = 0).
+- 24 cặp hiệu chỉnh (báo cáo riêng): bắt 12/12, loại nhầm 0/12. Ngưỡng được chọn trên chính các cặp này.
+
+Hạn chế: cặp câu và nhãn do Claude soạn, owner chưa duyệt từng nhãn; cố ý có nhiều trường hợp khó nên tỉ lệ không phản ánh
+tần suất gặp khi dùng thật. Cách đo từ ngữ không nhận ra câu cùng nghĩa dùng từ khác.
+
+---
+
 ## 4.5.5 Lịch ôn FSRS (M11, đo 02/12)
 
 Nguồn: `backend/research/forgetting/results/fsrs/ket-qua.md` (+ `hieu-chinh.png`). Dữ liệu thật Duolingo
@@ -263,6 +291,26 @@ cắt, mà bộ này dừng ở trang đề.
 
 Hạn chế: 62 câu, 6 bộ, hơn nửa từ 1 bài (bo-6); ảnh tự chụp; bản đúng của 4 bộ do Claude soạn (owner duyệt); không đo
 lại được qua nhiều lần chạy; M4 là giả lập.
+
+---
+
+## 4.5.6b Kiểm chứng đáp án toán bằng SymPy (TN06, đo 16/12)
+
+Nguồn: `ket-qua-do\20261216-sympy\` (`truong_hop.py`, `ket-qua.txt`, `chi-tiet.csv`). Chạy hàm `sympy_check` theo đúng cách
+app xử lý câu trắc nghiệm, 0 USD, 50 trường hợp chốt trước khi chạy.
+
+| Nhóm | Số trường hợp | Khớp | Cảnh báo | Không kết luận |
+|---|---|---|---|---|
+| Khóa đúng (số học, phân số, căn/log, tích phân, làm tròn, hỏi phương án sai) | 28 | **27** | 0 (báo nhầm) | 1 |
+| Khóa ghi nhầm phương án, biểu thức đúng | 10 | 0 | **10** | 0 |
+| AI lập biểu thức sai ngay từ đầu, khóa sai theo | 4 | **4 (bỏ lọt)** | 0 | 0 |
+| Ngoài phạm vi (nhiều nghiệm, biểu thức chữ, tập hợp, chữ) | 8 | 0 | 0 | **8** |
+
+- SymPy chỉ đối chiếu giá trị của biểu thức do AI viết với các phương án; không kiểm được các bước lập luận.
+- 1 câu khóa đúng không kết luận được: phương án ghi hằng số "e" chữ thường, hàm chỉ nhận "E".
+
+Hạn chế: trường hợp do Claude soạn; biểu thức viết tay thay cho biểu thức AI sinh, nên không đo được AI viết biểu thức đúng
+bao nhiêu phần trăm.
 
 ---
 
@@ -375,4 +423,6 @@ Không thực hiện (owner quyết 06/12). Bộ câu hỏi SUS đã soạn sẵ
 - Bộ dữ liệu RAG/Gia sư AI nhỏ (70 câu, 7 tài liệu Wikipedia, lệch về Pythagoras); 17/24 câu viết lại do AI viết.
 - AI chấm Gia sư AI, người kiểm tay 10 câu.
 - FSRS tham số mặc định, chưa học trên dữ liệu của app.
+- Phát hiện câu gần trùng chỉ bắt 5/20 câu viết lại bằng từ khác, loại nhầm 5/15 câu gần giống (4.5.4b).
+- SymPy không phát hiện được lỗi khi AI lập biểu thức sai từ đầu (0/4, mục 4.5.6b).
 - Không có khảo sát người dùng.

@@ -236,9 +236,21 @@ Lý do: 44 lỗi trên trang thì 41 là một đề Hóa nộp 3 lần; chủ �
 
 Lý do: owner dùng thử thấy khó hiểu, không biết làm gì: trang là bảng thống kê, không có đề, đáp án, không có điểm kết thúc.
 - [x] X1 API `GET /exams/mistakes` trả đề, phương án, lựa chọn cũ, đáp án, lời giải từng câu; `PUT /exams/mistakes/{id}` ghi đã sửa / đã hiểu / bỏ
-- [x] X2 Cột `exam_mistakes.done` + script `app/migrate_exam_mistakes.py` (CHƯA chạy trên Neon; phải chạy TRƯỚC khi push)
+- [x] X2 Cột `exam_mistakes.done` + script `app/migrate_exam_mistakes.py` (đã chạy trên Neon 16/12, 44 dòng giữ nguyên)
 - [x] X3 Trang mới: làm lại từng câu tại chỗ, không gọi AI; bỏ khung loại lỗi, Gần đây, nhãn vàng
 - [x] X4 Quiz luyện thêm: nói rõ câu hỏi lấy từ đâu, nút "Làm ngay" mở thẳng quiz
 - [x] X5 AI gắn chủ đề theo nhóm 15 câu (một nhóm hỏng không mất cả bài)
 - [x] X6 pytest 644 đạt + 1 bỏ qua, unit 78, tsc, eslint 0 lỗi, build; bộ mistakes, grading, onpaper, confirm, poll, home, layer, path: 0 lỗi; thử trên dữ liệu thật (chỉ đọc)
-- [ ] X7 Owner duyệt: thêm cột trên Neon → commit, push → đợi Render → frontend
+- [x] X7 Owner duyệt: thêm cột trên Neon → commit, push → đợi Render → frontend — xong 16/12/2026: commit bbc4efe, frontend a3987ca0
+
+## Plan Y — Đo lại chấm bài cho báo cáo (owner duyệt 16/12/2026)
+
+Lý do: số 4.5.6 đo 06/12 trên bản chấm cũ; từ đó đã đổi model đọc ảnh, model giải, cách xử lý câu hỏng. Các phần khác (RAG, gia sư,
+quiz, FSRS, OCR, thời gian trả lời) không đổi code → giữ số cũ. **Từ giờ tới khi đo xong không sửa phần chấm bài.**
+- [x] Y1 Trang duyệt 35 câu Hóa `mau-cham-bai\duyet-bo-6.html` (người duyệt chọn trước, rồi mới hiện đáp án của Claude)
+- [ ] Y2 (một nửa: 16/12 owner đã duyệt 35/35 → `mau-cham-bai\duyet-bo-6.json`) Còn lại: chụp 2–3 đề mới app chưa từng thấy, kèm đáp án chính thức
+- [x] Y3 Tính lại cột "trước" (06/12) theo đáp án chuẩn đã duyệt, 0 USD (bản 06/12 và 15/12 chỉ khác dấu khoanh câu 29)
+      → bo-6 "trước": khớp 16/31 (cũ 17/31), đọc khoanh 15/31 (cũ 16/31), đáp án 22/31; cả 6 bộ 17/34 (cũ 18/34). Trước khi xem lời giải owner chọn
+      đáp án trùng 28/35; 7 câu lệch đều là câu bài làm sai → báo cáo phải ghi rõ, nên đối chiếu thêm đáp án chính thức
+- [ ] Y4 Chạy AI thật 1 lần: 6 bộ cũ + đề mới, lưu câu trả lời thô; ước tính ~1,2 USD, dừng ở 1,5 USD — HỎI LẠI trước khi chạy
+- [ ] Y5 M15 (~0,002 USD), M16 (0 USD), cập nhật `so-lieu-bao-cao.md` 4.4, 4.5.5b, 4.5.6, 4.6, 4.8 (bảng trước/sau)

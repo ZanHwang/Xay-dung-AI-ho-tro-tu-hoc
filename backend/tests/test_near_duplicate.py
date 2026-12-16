@@ -3,7 +3,7 @@ import asyncio
 from types import SimpleNamespace
 
 from app.services import quiz_service
-from app.services.near_duplicate import THRESHOLD, is_repeat, similarity
+from app.services.near_duplicate import THRESHOLD, is_repeat, same_answer, similarity
 from app.services.quiz_service import QuizService
 from tests.near_duplicate_pairs import DIFFERENT, REPEATS
 
@@ -20,6 +20,14 @@ def test_wording_alone_is_not_enough():
     assert similarity(a[0], b[0]) >= THRESHOLD
     assert not is_repeat(b[0], b[1], [a])
     assert not is_repeat(b[0], None, [(a[0], None)])  # unknown answers never match
+
+
+def test_a_minus_sign_makes_a_different_answer():
+    maximum = ("Hàm số y = x³ - 3x đạt cực đại tại điểm nào?", "x = -1")
+    assert not is_repeat("Hàm số y = x³ - 3x đạt cực tiểu tại điểm nào?", "x = 1", [maximum])
+    assert not same_answer("-2", "2") and not same_answer("3 - x", "3 + x")
+    assert same_answer("x = -1", "x = \u22121") and same_answer("3-x", "3 - x.")
+    assert same_answer("Phan-xi-păng", "Phan xi păng")  # a hyphen is not a minus sign
 
 
 def test_a_reworded_question_is_dropped_before_the_check(monkeypatch):

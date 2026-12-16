@@ -21,6 +21,10 @@ from typing import Iterable, Optional
 THRESHOLD = 0.3
 
 _WORD = re.compile(r"\w+", re.UNICODE)
+# In an answer a minus sign counts ("x = -1" is not "x = 1"); a dash between
+# two letters is a hyphen ("Phan-xi-păng") and is dropped like punctuation.
+_MINUS = r"(?<![^\W\d_])[-\u2212\u2013]|[-\u2212\u2013](?![^\W\d_])"
+_ANSWER_TOKEN = re.compile(rf"\w+|{_MINUS}", re.UNICODE)
 
 
 def _words(text: str) -> list[str]:
@@ -41,12 +45,17 @@ def similarity(a: str, b: str) -> float:
     return len(left & right) / len(left | right)
 
 
+def _answer_key(text: str) -> list[str]:
+    tokens = _ANSWER_TOKEN.findall(unicodedata.normalize("NFC", text).casefold())
+    return ["-" if token in "\u2212\u2013" else token for token in tokens]
+
+
 def same_answer(a: Optional[str], b: Optional[str]) -> bool:
     """An unknown answer (None) never matches: wording alone is not enough
     (see THRESHOLD)."""
     if a is None or b is None:
         return False
-    return " ".join(_words(a)) == " ".join(_words(b))
+    return _answer_key(a) == _answer_key(b)
 
 
 def is_repeat(question: str, answer: Optional[str], earlier: Iterable[tuple[str, Optional[str]]],
