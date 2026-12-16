@@ -248,9 +248,9 @@ Lý do: owner dùng thử thấy khó hiểu, không biết làm gì: trang là 
 Lý do: số 4.5.6 đo 06/12 trên bản chấm cũ; từ đó đã đổi model đọc ảnh, model giải, cách xử lý câu hỏng. Các phần khác (RAG, gia sư,
 quiz, FSRS, OCR, thời gian trả lời) không đổi code → giữ số cũ. **Từ giờ tới khi đo xong không sửa phần chấm bài.**
 - [x] Y1 Trang duyệt 35 câu Hóa `mau-cham-bai\duyet-bo-6.html` (người duyệt chọn trước, rồi mới hiện đáp án của Claude)
-- [ ] Y2 (một nửa: 16/12 owner đã duyệt 35/35 → `mau-cham-bai\duyet-bo-6.json`) Còn lại: chụp 2–3 đề mới app chưa từng thấy, kèm đáp án chính thức
+- [x] Y2 Owner duyệt 35/35 câu bo-6 (16/12); 17/12 thêm bo-7..12 → `mau-cham-bai\do-17-12\` (13 bộ, 79 câu/ý, owner duyệt)
 - [x] Y3 Tính lại cột "trước" (06/12) theo đáp án chuẩn đã duyệt, 0 USD (bản 06/12 và 15/12 chỉ khác dấu khoanh câu 29)
       → bo-6 "trước": khớp 16/31 (cũ 17/31), đọc khoanh 15/31 (cũ 16/31), đáp án 22/31; cả 6 bộ 17/34 (cũ 18/34). Trước khi xem lời giải owner chọn
       đáp án trùng 28/35; 7 câu lệch đều là câu bài làm sai → báo cáo phải ghi rõ, nên đối chiếu thêm đáp án chính thức
-- [ ] Y4 Chạy AI thật 1 lần: 6 bộ cũ + đề mới, lưu câu trả lời thô; ước tính ~1,2 USD, dừng ở 1,5 USD — HỎI LẠI trước khi chạy
-- [ ] Y5 M15 (~0,002 USD), M16 (0 USD), cập nhật `so-lieu-bao-cao.md` 4.4, 4.5.5b, 4.5.6, 4.6, 4.8 (bảng trước/sau)
+- [x] Y4 17/12 chạy AI thật 1 lần, 19 bộ, 1,43 USD (owner duyệt trần 2 USD) → `ket-qua-do\20261217-cham-bai\`
+- [ ] Y5 (xong M16 và mục chấm bài 17/12; còn M15 ~0,002 USD) cập nhật `so-lieu-bao-cao.md` 4.4, 4.5.5b, 4.5.6, 4.6, 4.8 (bảng trước/sau)

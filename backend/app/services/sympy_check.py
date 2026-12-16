@@ -14,6 +14,7 @@ from sympy.parsing.sympy_parser import parse_expr
 MAX_LENGTH = 300
 SECONDS = 3.0
 TOLERANCE = 1e-6
+ZERO_NOISE = 1e-12
 
 _FUNCTIONS = {
     "sqrt": sympy.sqrt, "exp": sympy.exp, "log": sympy.log, "ln": sympy.log,
@@ -49,7 +50,11 @@ def _value(text: str) -> complex | None:
 
 
 def _same(a: complex, b: complex) -> bool:
-    return abs(a - b) <= TOLERANCE * max(1.0, abs(a), abs(b))
+    """Relative, so that 1.661e-24 and 9.109e-31 differ. Next to a zero there
+    is no size to compare with: only rounding noise counts as zero."""
+    if min(abs(a), abs(b)) < 1e-100:
+        return abs(a - b) <= ZERO_NOISE
+    return abs(a - b) <= TOLERANCE * max(abs(a), abs(b))
 
 
 def _rounds_to(target: complex, text: str) -> bool:

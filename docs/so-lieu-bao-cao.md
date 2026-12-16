@@ -15,7 +15,8 @@ Tổng tiền AI cho các phép đo đợt 04–06/12: khoảng 0,45 USD (không
 | TN06 Kiểm chứng đáp án toán (SymPy) | 4.5.6b | xong (16/12) |
 | M11 Lịch ôn FSRS | 4.5.5 | xong |
 | M15 Cá nhân hoá lỗi hay gặp | 4.5.5 | xong (06/12) |
-| M1, M2, M4 (giả lập), M6, M8, M18d Chấm bài | 4.5.6 | xong (06/12); M7, M18e không đo được (xem 4.5.6) |
+| **TN03 Đo lại chấm bài bản hiện tại (19 bộ, 132 câu)** | 4.5.6a | xong (17/12) |
+| M1, M2, M4 (giả lập), M6, M8, M18d Chấm bài, bản cũ | 4.5.6 | xong (06/12); M7, M18e không đo được (xem 4.5.6) |
 | M12 OCR tài liệu | 4.5.7 | xong |
 | M9 Thời gian phản hồi, M18a chi phí mô tả hình | 4.6 | xong (trừ phần chấm bài) |
 | M5, M6 Bộ nhớ đệm đáp án, chi phí theo bước chấm bài | 4.6 | xong (06/12) |
@@ -23,11 +24,11 @@ Tổng tiền AI cho các phép đo đợt 04–06/12: khoảng 0,45 USD (không
 
 ---
 
-## 4.4 Kiểm thử phần mềm (M16, đo lại 16–17/12, bản `bbc4efe` + sửa lỗi dấu trừ ở 4.5.4b)
+## 4.4 Kiểm thử phần mềm (M16, đo lại 16–17/12, bản `bbc4efe` + sửa lỗi dấu trừ ở 4.5.4b và lỗi số nhỏ ở 4.5.6b)
 
 | Hạng mục | Số liệu |
 |---|---|
-| Test backend (pytest) | 645 đạt, 1 bỏ qua, 0 lỗi (119 giây) |
+| Test backend (pytest) | 646 đạt, 1 bỏ qua, 0 lỗi (121 giây) |
 | Độ phủ code backend (`pytest --cov=app`) | **88%** (7.377 câu lệnh, 857 chưa chạy tới; đo ở `bbc4efe`, 644 test, trước khi sửa lỗi dấu trừ) |
 | Test phần nghiên cứu (`backend/research`) | 40 đạt |
 | Test frontend (node test, `*.test.ts/.mjs`) | 78 đạt (14 tệp) |
@@ -133,11 +134,15 @@ Nguồn: `ket-qua-do\20261206-0854-gia-su-ai\` (tắt rerank), `ket-qua-do\20261
   có kết luận giống nhau. → Không khác biệt có ý nghĩa; rerank chậm thêm 1,4 giây. **Owner tắt rerank (06/12).**
 - Kiểm tay AI chấm: owner đồng ý **10/10**. (Lần đầu 8/10: 2 câu không đồng ý vì trang kiểm tay hiện công thức dạng
   mã LaTeX thô; xem lại với công thức đã hiển thị như trên web thì đồng ý cả 2.)
+- Kiểm tay thêm 17/12: 20 câu chọn ngẫu nhiên (seed cố định) từ 60 câu còn lại của lượt không rerank; người kiểm **không
+  thấy** kết luận của AI. Người kiểm: 19 đúng, 1 một phần, 0 sai → **trùng AI chấm 20/20**. Đoạn gốc đủ căn cứ 18/20, đủ một
+  phần 2/20; trích đúng trang 17/20 (công cụ tự so). Nguồn: `ket-qua-do\20261216-kiem-gia-su-ai\`. Không gộp với 10 câu trước
+  (chọn có chủ đích). Mẫu không có câu "sai" nên chưa kiểm được khả năng AI chấm nhận ra câu sai.
 - Chi phí chấm: 0,0076 + 0,0074 USD; chi phí trả lời trên máy chủ (gpt-4o-mini) không tách riêng được.
 - Lần chạy đầu tiên bị máy chủ ngắt kết nối ở câu 3 (không rõ nguyên nhân, không xem được log Render); công cụ đo
   thêm thử lại 1 lần; hai lần chạy chính thức: 0 lỗi.
 
-Hạn chế: người chấm là AI (kiểm tay mới 10 câu); câu trả lời của mô hình có thể khác nhau giữa các lần chạy;
+Hạn chế: người chấm là AI (kiểm tay 30 câu, một người kiểm); câu trả lời của mô hình có thể khác nhau giữa các lần chạy;
 không đo "hình trong câu trả lời" (`RAG_FIGURE_IN_ANSWER`, owner bỏ 06/12).
 
 ---
@@ -214,7 +219,72 @@ AUC ngang bậc thang cũ. M15 (cá nhân hoá lỗi hay gặp) chưa đo vì th
 
 ---
 
-## 4.5.6 Chấm bài (đo 06/12, sau plan S)
+## 4.5.6a Chấm bài, bản hiện tại (TN03, đo 17/12) — DÙNG SỐ NÀY LÀM KẾT QUẢ CHÍNH
+
+Nguồn: `ket-qua-do\20261217-cham-bai\` (mỗi bộ một `result.json`, câu trả lời nguyên văn của AI ở `nguyen-van\`, bảng tính lại
+được bằng `tinh.py`, 0 USD). Quy tắc chốt trước khi chạy: `mau-cham-bai\do-17-12\quy-tac-do.md`. Mỗi bộ chạy 1 lần, cấu hình mặc
+định (đọc ảnh, giải, chấm: gpt-6.2-sol; kiểm bản đọc: gpt-5.6-luna). AI không thấy đáp án, không có bước người học xác nhận.
+
+**Dữ liệu:** 6 bộ cũ (62 câu, một số đã dùng để chỉnh hệ thống) và 13 bộ mới app chưa từng thấy: 50 câu trắc nghiệm Hóa 10 (đáp án từ
+tệp giáo viên) và 29 ý tự luận viết tay, app gộp thành 20 câu (10 câu lý thuyết, 10 bài Toán). "Khớp" = cùng kết luận đúng đủ
+hoặc không đúng đủ.
+
+| Nhóm | Câu | Chấm được | Khớp | Khớp / đã chấm | Khớp / tổng |
+|---|---|---|---|---|---|
+| **Mới, trắc nghiệm** | 50 | 43 (86,0%) | 43 | **100%** (95%: 91,8–100%) | 86,0% |
+| **Mới, tự luận** | 20 | 20 (100%) | 13 | **65,0%** | 65,0% |
+| **Mới, tất cả** | 70 | 63 (90,0%) | 56 | **88,9%** | **80,0%** |
+| Cũ, trắc nghiệm | 58 | 52 (89,7%) | 51 | 98,1% | 87,9% |
+| Cũ, tự luận | 4 | 4 | 2 | 50,0% | 50,0% |
+| Cũ, tất cả | 62 | 56 (90,3%) | 53 | 94,6% | 85,5% |
+
+**Trước và sau trên cùng 6 bộ cũ (62 câu)** — có câu đã dùng để chỉnh, chỉ để thấy mức cải thiện
+
+| | Chấm được | Khớp / đã chấm | Khớp / tổng |
+|---|---|---|---|
+| 06/12 (tính lại theo đáp án chốt) | 34 (54,8%) | 17/34 (50,0%) | 17/62 (27,4%) |
+| 17/12 | 56 (90,3%) | 53/56 (94,6%) | 53/62 (85,5%) |
+
+**Từng phần**
+- Đọc dấu khoanh: bộ mới **50/50**; bo-6 35/35 (bộ đã dùng để chỉnh).
+- Đáp án AI tự lập ở bộ mới: 43/43 câu đã chấm trùng tệp giáo viên. Bắt được cả 8/8 câu làm sai của bo-12.
+- Đọc chữ viết tay: bo-07 (văn xuôi, 2 trang) sai chữ số 0%, sót 0,6% chữ; nối đúng câu 6 nằm ở hai trang. Với bài có công thức, công cụ
+  so chữ không hợp vì bản đọc viết LaTeX; đối chiếu bằng mắt bo-1 và bo-5 thấy đúng nội dung.
+- Một câu hỏng không còn làm dừng cả bài: cả 19 bộ đều ra kết quả.
+
+**7 câu mới bị giữ lại, không chấm** (đều đọc đúng dấu khoanh)
+- 4 câu (bo-11: 11, 15, 23; bo-12: 6): AI cho rằng có nhiều phương án đúng.
+- 3 câu do bước SymPy: bo-11 câu 18 và 25 (lỗi so số rất nhỏ, xem 4.5.6b), bo-12 câu 8 ("11" và "+11" cùng giá trị).
+- bo-11 câu 25: A (+79) và D (+1,26·10⁻¹⁷ C) đều có lý; tệp giáo viên chọn A, AI chọn D.
+
+**Tự luận: AI chấm quá chặt.** Cả 7 câu lệch ở bộ mới (và 2 câu bo-2) đều là bài người duyệt cho đúng đủ, AI trừ điểm; không có câu sai nào
+được AI cho đủ điểm. Bài đúng đủ được nhận: 8/15; bài chưa đúng đủ bị phát hiện: 5/5. Nguyên nhân thấy trong nhận xét: AI tự lập
+barem đòi thêm ý đề không yêu cầu, ví dụ bo-10a kết quả đúng, 9/10, trừ vì "chưa chứng minh mọi giá trị đều đạt được"; bo-07 câu 2
+được 0 điểm vì không nói "lượng cung, lượng cầu tại mức giá hiện hành". bo-08c khớp kết luận nhưng điểm không hợp lý (1/10): AI bắt lỗi đề không nói
+các lần bắn độc lập.
+
+**Bộ 3 câu 14:** người chấm tích B, AI chọn D (D đúng về kiến thức, chưa có đáp án chính thức). Bỏ câu này: bộ cũ 53/55 (96,4%).
+
+**Bước người học xác nhận bản đọc (TN04):** không chạy thêm. Dấu khoanh ở bộ mới đã đọc đúng 50/50 nên không có gì để sửa; các câu lệch
+nằm ở bước chấm. Lợi ích của bước này chỉ có số giả lập trên bản cũ (M4 ở 4.5.6).
+
+**Chi phí và thời gian (19 bộ):** 1,4319 USD, 140 lượt gọi. Mỗi bộ 0,028–0,291 USD; trung bình 43 giây, trung vị 33, từ 21 đến 94 giây.
+Trắc nghiệm 25 câu, 2 ảnh: 0,114 USD, 60 giây (~0,0046 USD/câu).
+
+| Bước | Lượt gọi | Token vào | Token ra | USD | Tỉ lệ |
+|---|---|---|---|---|---|
+| Đọc ảnh (+ kiểm bản đọc) | 66 | 261.478 | 79.712 | 0,724 | 51% |
+| Giải đáp án (+ giải lại) | 35 | 63.730 | 34.795 | 0,475 | 33% |
+| Chấm tự luận | 32 | 34.574 | 13.236 | 0,202 | 14% |
+| Ghép bài làm, lấy đề | 7 | 10.111 | 1.083 | 0,031 | 2% |
+
+Hạn chế: trắc nghiệm mới chỉ là Hóa 10, hai đề cùng nguồn, mức nhận biết; chỉ 13/70 câu mới là bài chưa đúng đủ. Đáp án tự luận do
+AI (Claude) soạn, một người duyệt: lượt đầu người duyệt chọn "đúng" cho cả 29 ý, đổi 5 ý sau khi xem đáp án → **không phải đánh giá độc lập
+của người chuyên môn**. Không có điểm chuẩn nên chưa đo được sai số điểm tự luận. Mỗi bộ chạy 1 lần.
+
+---
+
+## 4.5.6 Chấm bài, bản cũ (đo 06/12, sau plan S) — chỉ dùng làm mốc "trước"
 
 Cách đo: `backend/grading_eval/run_photos.py` chạy đúng quy trình của app trên ảnh thật **nhưng không có bước người học
 kiểm tra bản đọc** (AI tự làm từ đầu đến cuối, không đưa đáp án chính thức) → đo độ tin cậy của AI khi đứng một mình.
@@ -309,6 +379,12 @@ app xử lý câu trắc nghiệm, 0 USD, 50 trường hợp chốt trước khi
 - SymPy chỉ đối chiếu giá trị của biểu thức do AI viết với các phương án; không kiểm được các bước lập luận.
 - 1 câu khóa đúng không kết luận được: phương án ghi hằng số "e" chữ thường, hàm chỉ nhận "E".
 
+- **Bổ sung từ đo thật 17/12:** trên 50 câu trắc nghiệm Hóa, bước này giữ nhầm 3 câu AI đã giải (bo-11 câu 18, 25; bo-12 câu 8). Nguyên nhân 2 câu đầu:
+  sai số cho phép là 10⁻⁶ tuyệt đối với số nhỏ hơn 1, nên mọi số cỡ 10⁻²⁴ hay 10⁻¹⁷ bị coi là bằng nhau (đã tái hiện bằng hàm của app). 50 trường hợp soạn sẵn
+  không có số nhỏ nên không thấy lỗi này → kết quả "0 báo nhầm" ở trên không áp dụng cho Hóa, Lý có số mũ âm.
+- **Đã sửa 17/12** (so theo tỉ lệ), có test; chạy lại 50 trường hợp: không đổi. Tính lại bằng biểu thức AI đã lưu: câu 18 ra đúng B; câu 25 SymPy không
+  kết luận nữa nên app sẽ chấm theo đáp án D của AI, khác tệp giáo viên (A; câu này cả A và D đều có lý). **Số ở 4.5.6a đo trước khi sửa, giữ nguyên.**
+
 Hạn chế: trường hợp do Claude soạn; biểu thức viết tay thay cho biểu thức AI sinh, nên không đo được AI viết biểu thức đúng
 bao nhiêu phần trăm.
 
@@ -355,7 +431,8 @@ Hạn chế: 10 trang (1 trang không tính được vì bản đọc bị cắt
 | Hỏi AI (chế độ tài liệu) | 70 | 3,5 | 3,3 | – … 5,7 | M14 |
 | Tạo quiz 5 câu | 5 | 17,6 | 17,8 | 11,6 – 26,6 | M9, `ket-qua-do\20261206-0855-thoi-gian-tao-quiz` |
 | Xử lý 7 PDF (47 trang, 47 hình) đến "sẵn sàng" | 1 | ~41 cho cả 7 | – | – | 06/12, tải lên song song |
-| Chấm bài, AI tự làm (6 bộ, 1–6 ảnh) | 6 | 48 | 37 | 8 – 124 | M1 ở 4.5.6 |
+| Chấm bài bản hiện tại, AI tự làm (19 bộ, 1–6 ảnh; đo trên máy cá nhân, không qua Render) | 19 | 43 | 33 | 21 – 94 | 4.5.6a |
+| Chấm bài bản cũ 06/12 (6 bộ) | 6 | 48 | 37 | 8 – 124 | M1 ở 4.5.6 |
 
 - Phát hiện ở M9: 5 quiz "Tổng hợp" tạo liên tiếp trong cùng một môn → lần 4 ra 4 câu, lần 5 ra 1 câu (yêu cầu 5).
   Owner chọn chưa sửa (ít gặp khi dùng bình thường) → ghi ở 4.8.
@@ -381,7 +458,7 @@ chất lượng mô tả khi giảm độ nét).
 | Rerank (nếu bật) | ~0,0004 USD/câu hỏi + 1,4 giây |
 | Chấm câu trả lời bằng gpt-4o-mini (công cụ đo) | ~0,0001 USD/câu |
 
-**Chi phí chấm bài theo bước (M6, 6 bộ lượt mốc, tổng 0,5505 USD)**
+**Chi phí chấm bài theo bước, bản cũ 06/12 (M6, 6 bộ, tổng 0,5505 USD; bản hiện tại xem 4.5.6a)**
 
 | Bước | Lượt gọi | Token vào | Token ra | USD | Tỉ lệ |
 |---|---|---|---|---|---|
@@ -415,13 +492,14 @@ Không thực hiện (owner quyết 06/12). Bộ câu hỏi SUS đã soạn sẵ
 
 ## 4.8 Dữ kiện cho phần hạn chế (đã kiểm chứng)
 
-- Chấm bài khi AI tự làm: chỉ chấm được 55% câu, khớp 53% câu đã chấm; một câu hỏng (đáp án không khớp, trang đề
+- Chấm bài bản hiện tại (4.5.6a): tự luận chỉ khớp 13/20 vì AI chấm quá chặt; 14% câu trắc nghiệm mới bị giữ lại chờ người xem.
+- Bản cũ 06/12 (mốc "trước"), chấm bài khi AI tự làm: chỉ chấm được 55% câu, khớp 53% câu đã chấm; một câu hỏng (đáp án không khớp, trang đề
   bị coi là cắt) làm dừng cả bài; đọc dấu khoanh trên ảnh nén đúng ~52%; đáp án AI tự lập (Hóa) đúng ~71%.
   Bước người học kiểm tra bản đọc / tải đáp án chính thức là cần thiết (M4 giả lập: 17 → 23/31).
 - Không giới hạn lượt gọi AI mỗi người dùng (owner chọn chưa làm vì quy mô đồ án).
 - Quiz "Tổng hợp" có thể ra thiếu câu khi tạo nhiều quiz liên tiếp một môn (M9).
 - Bộ dữ liệu RAG/Gia sư AI nhỏ (70 câu, 7 tài liệu Wikipedia, lệch về Pythagoras); 17/24 câu viết lại do AI viết.
-- AI chấm Gia sư AI, người kiểm tay 10 câu.
+- AI chấm Gia sư AI, một người kiểm tay 30/70 câu.
 - FSRS tham số mặc định, chưa học trên dữ liệu của app.
 - Phát hiện câu gần trùng chỉ bắt 5/20 câu viết lại bằng từ khác, loại nhầm 5/15 câu gần giống (4.5.4b).
 - SymPy không phát hiện được lỗi khi AI lập biểu thức sai từ đầu (0/4, mục 4.5.6b).

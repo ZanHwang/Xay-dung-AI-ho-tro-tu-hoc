@@ -21,6 +21,17 @@ def test_sympy_never_runs_anything_but_maths():
     assert sympy_check.matching_options("2", {"A": "một nửa"}) is None  # an option that is not a value
 
 
+def test_sympy_tells_very_small_numbers_apart():
+    # Mass of one amu in grams (17/12/2026): every option used to count as equal.
+    amu = {"A": "Rational(9109,1000)*10**(-31)", "B": "Rational(1661,1000)*10**(-24)",
+           "C": "Rational(9109,1000)*10**(-24)", "D": "Rational(1661,1000)*10**(-22)"}
+    assert sympy_check.matching_options("Rational(1661,1000)*10**(-27)*10**3", amu) == {"B"}
+    assert sympy_check.matching_options("1.26*10**(-17)", {"C": "-1.26*10**(-17)", "D": "1.26*10**(-17)"}) == {"D"}
+    # zero: rounding noise is still zero, in both directions
+    assert sympy_check.matching_options("0.1 + 0.2 - 0.3", {"A": "0", "B": "1"}) == {"A"}
+    assert sympy_check.matching_options("sin(pi)", {"A": "0", "B": "1"}) == {"A"}
+
+
 def question(qid):
     return Question(id=qid, prompt=f"Câu {qid}", max_points=Decimal(5), options={"A": "3/4", "B": "4/3"})
 
